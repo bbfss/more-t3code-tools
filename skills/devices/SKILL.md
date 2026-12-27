@@ -1,6 +1,6 @@
 ---
 name: devices
-description: 只读查看 Morety3code Tools 的 T3 链接、权限和本机项目映射。
+description: 只读查看 More T3 Code Tools 的 T3 链接、权限和本机项目映射。
 ---
 
 使用 $devices 或 /skill:devices。

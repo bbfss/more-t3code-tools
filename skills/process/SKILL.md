@@ -9,7 +9,7 @@ description: 按常驻内存只读查询 T3 设备进程，仅按需为无 SSH �
 
 只把当前会话的活跃项目作为来源。固定映射须核实本机和目标各自的项目 ID。无成对映射时，分页读取两端 t3_project_list，只接受未归档、未删除且唯一匹配仓库 canonicalKey 和 origin 的项目。不要按名称、路径或相同 ID 猜测。先核验当前会话和每台设备的 orchestrator_capabilities，再并行采集 t3_environment_read。上下文不含仓库 URL、账号、命令行或凭证。采样超过 15 秒或超前 5 秒时重新采样，不改时间戳。
 
-先用 Morety3code Tools 的 device_load({all:true,context,limit})，指定单机时以 environmentId 替换 all。limit 默认 5，限整数 1–30。只展示设备、processSampledAt（独立快照用 sampledAt）、进程名、PID 和 RSS，隐藏路径、命令行及环境变量。processError 不代表离线。
+先用 More T3 Code Tools 的 device_load({all:true,context,limit})，指定单机时以 environmentId 替换 all。limit 默认 5，限整数 1–30。只展示设备、processSampledAt（独立快照用 sampledAt）、进程名、PID 和 RSS，隐藏路径、命令行及环境变量。processError 不代表离线。
 
 仅在用户明确需要该远端具体进程且无 SSH、缺少进程数据时，说明会占用一次模型调用。禁止委派、仅预览、后台轮询或普通负载查询时不得补采。确认目标项目和采样命令可用，用新鲜 context 调 prepare_process_probe({environmentId,context,limit})，每个所需远端至多一次只读采样。禁止额外操作。核对生成的任务仅采样指定数量，回执仅取 sampledAt、pid、name、rss（字节）。
 

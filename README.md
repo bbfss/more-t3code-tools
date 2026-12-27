@@ -1,8 +1,10 @@
-# Morety3code Tools
+# More T3 Code Tools
 
-给 T3 Code 用的本地 stdio MCP 和 8 个 Skill。仓库为 [bbfss/morety3code-tools](https://github.com/bbfss/morety3code-tools)，MCP 注册名仍用 `more-t3-code`。已有安装目录、命令、环境变量和设备映射可以继续使用。
+给 T3 Code 用的本地 stdio MCP 和 8 个 Skill。仓库为 [bbfss/more-t3code-tools](https://github.com/bbfss/more-t3code-tools)，MCP 注册名仍用 `more-t3-code`。已有安装目录、命令、环境变量和设备映射可以继续使用。
 
-**[下载 v0.2.2 正式版](https://github.com/bbfss/morety3code-tools/releases/tag/v0.2.2)**　包含 9 个 MCP 工具、8 个 Skill、上下文脚本、依赖锁文件和安装脚本。下载 `morety3code-tools-0.2.2.zip` 和同页的 `morety3code-tools-0.2.2.zip.sha256`，保存在同一目录。
+**[下载 v0.2.2 正式版](https://github.com/bbfss/more-t3code-tools/releases/tag/v0.2.2)**　包含 9 个 MCP 工具、8 个 Skill、上下文脚本、依赖锁文件和安装脚本。下载 `morety3code-tools-0.2.2.zip` 和同页的 `morety3code-tools-0.2.2.zip.sha256`，保存在同一目录。
+
+保留旧附件文件名 `morety3code-tools-0.2.2.zip` 和 `.sha256`，仓库更名不会改变其下载内容或校验值。
 
 ## 下载校验与升级
 
@@ -33,7 +35,7 @@ Linux 也可运行 `sha256sum -c morety3code-tools-0.2.2.zip.sha256`。
 **Windows PowerShell**
 
 ```powershell
-Set-Location -LiteralPath 'D:\My Tools\morety3code-tools-0.2.2'
+Set-Location -LiteralPath 'D:\My Tools\more-t3code-tools-0.2.2'
 npm.cmd ci --ignore-scripts
 node verify-release.js
 node install.js --check
@@ -43,7 +45,7 @@ node install.js --apply
 **macOS / Linux**
 
 ```sh
-cd "$HOME/My Tools/morety3code-tools-0.2.2"
+cd "$HOME/My Tools/more-t3code-tools-0.2.2"
 npm ci --ignore-scripts
 node verify-release.js
 node install.js --check

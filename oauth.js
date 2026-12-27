@@ -82,7 +82,7 @@ export async function login({resolveUrl=discover,openBrowser=href=>ps('Start-Pro
     await new Promise((ok,fail)=>server.once('error',fail).listen(0,'127.0.0.1',ok))
     const redirectUrl='http://127.0.0.1:'+server.address().port+'/callback'
     const clientInformation=await registerClient(url.origin,{metadata,fetchFn:strictFetch,clientMetadata:{
-      client_name:'Morety3code Tools',redirect_uris:[redirectUrl],grant_types:['authorization_code'],
+      client_name:'More T3 Code Tools',redirect_uris:[redirectUrl],grant_types:['authorization_code'],
       response_types:['code'],token_endpoint_auth_method:'none'}})
     const {authorizationUrl,codeVerifier}=await startAuthorization(url.origin,
       {metadata,clientInformation,redirectUrl,scope,state,resource:url})

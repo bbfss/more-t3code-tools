@@ -1,5 +1,5 @@
 {
-  "name": "morety3code-tools",
+  "name": "more-t3code-tools",
   "version": "0.2.2",
   "type": "module",
   "private": true,
@@ -19,8 +19,8 @@
   "optionalDependencies": {
     "t3-delete-sessions": "https://codeload.github.com/bbfss/T3-delete-sessions/tar.gz/d91f25ebc675c1be141444c990b28e6134f63ad9"
   },
-  "description": "Morety3code Tools for T3 Code",
-  "repository": "github:bbfss/morety3code-tools",
+  "description": "More T3 Code Tools for T3 Code",
+  "repository": "github:bbfss/more-t3code-tools",
   "files": [
     "authorize.js",
     "family.js",

@@ -15,6 +15,6 @@ description: 在 T3 自动选机并异步委派后接的自然语言任务，支
 
 按任务剔除缺少权限、工具、文件或输入的候选，不能假定跨设备共享未提交修改或附件。只过滤 context.rows，保留来源、requestedEnvironmentId、projectMatch 和覆盖字段。不得把未核验的行改为 compatible。用户指定设备时解析唯一 environmentId 并传入，歧义先询问，不可用时说明原因，禁止改派。否则省略 environmentId。无合格候选时停止。
 
-仅预览时调用 Morety3code Tools 的 auto_delegate({task,context,dryRun:true})，报告推荐、依据和有效期后结束。实际委派为本次请求生成唯一 clientRequestId，调用 auto_delegate({task,context,clientRequestId,dryRun:false})。两种调用均遵守上述设备限制。使用原生 context 路径，不切换到直提桥接。
+仅预览时调用 More T3 Code Tools 的 auto_delegate({task,context,dryRun:true})，报告推荐、依据和有效期后结束。实际委派为本次请求生成唯一 clientRequestId，调用 auto_delegate({task,context,clientRequestId,dryRun:false})。两种调用均遵守上述设备限制。使用原生 context 路径，不切换到直提桥接。
 
 仅当返回 native_dispatch_required 且 submitted=false 时，核对 next.tool 为 delegate_task、next.arguments 的任务、权限、clientRequestId、target、mode="async" 和 isolation="shared"。在 expiresAt 前原样调用原生 delegate_task 一次。过期且尚未提交才重新采样并重新准备。收到真实 taskId 才报告已提交，starting 不代表已经运行。提交结果不明时保留请求号核查，禁止重试或改用 thread start。

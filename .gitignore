@@ -1,0 +1,6 @@
+node_modules/
+devices*.json
+.env*
+*.dpapi
+*.tgz
+.DS_Store

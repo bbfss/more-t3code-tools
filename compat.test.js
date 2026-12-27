@@ -1,0 +1,443 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {mkdtempSync,mkdirSync,readFileSync,readdirSync,writeFileSync,existsSync,rmSync,chmodSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
+import {runInNewContext} from 'node:vm'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
+import {discoverDevices,prepare,mergeLoad,loadIds,prepareProcessProbe} from './native.js'
+import {select,route} from './route.js'
+import {monitorDir,snapshot,tokens} from './monitor.js'
+import {root,installSkills,registration,skills} from './install.js'
+import {collectContext} from './skills/more-t3-code/context.js'
+
+const ids=['desk','mini','server','lab-a','lab-b']
+const key='example.test/team/tool'
+const project=(id,canonicalKey=key)=>({id,title:'Work',repositoryIdentity:{canonicalKey}})
+const metrics={cpuCount:8,cpuUsedPercent:10,memoryAvailableGb:8,memoryTotalGb:16}
+const cap={providerInstanceId:'demo',driverKind:'mock',canRunChildTask:true,canRunCrossProviderChildTask:true,
+  models:[{id:'tiny',options:[{id:'speed',values:['fast',false]}]}]}
+const baseConfig=Object.fromEntries(ids.slice(0,3).map(id=>[id,{projectId:'p-'+id}]))
+const task={task:'Read only',clientRequestId:'fixture',dryRun:false}
+
+function fixture({config={},local=ids[0],members=ids,change=()=>{},cli=true}={}) {
+  const links=members.filter(id=>id!==local).map(environmentId=>({
+    environmentId,label:'Device',status:'reachable',access:'auto',urls:['private-url'],lastError:'private-message'
+  }))
+  const state={links,config,local,calls:[],thread:{projectId:'p-'+local,currentThreadId:'root'},
+    source:{inheritedProviderInstanceId:'demo',inheritedModel:'tiny',inheritedOptions:[{id:'speed',value:'fast'}],
+      providers:[structuredClone(cap)]},
+    projects:Object.fromEntries(members.map(id=>[id,[[project('p-'+id)]]])),
+    providers:Object.fromEntries(members.map(id=>[id,[structuredClone(cap)]])),
+    machines:Object.fromEntries(members.map((id,i)=>[id,{...metrics,cpuCount:8+i,extra:'private-metric'}]))
+  }
+  change(state)
+  const inventory=discoverDevices(local,config,()=>{if(!cli) throw Error('no_cli');return state.links})
+  async function call(name,args={}) {
+    state.calls.push([name,args])
+    const id=args.environmentId??local
+    if(state.reject?.(name,id)) throw Error('unavailable')
+    switch(name) {
+      case 'devices': return inventory
+      case 't3_environment_links': return {environmentId:local,links:state.links}
+      case 't3_thread_list': return state.thread
+      case 'orchestrator_capabilities': return args.search?{providers:state.providers[id]}:state.source
+      case 't3_project_list': {
+        const pages=state.projects[id],i=args.cursor??0
+        return {projects:pages[i],nextCursor:state.cycle?0:i+1<pages.length?i+1:null}
+      }
+      case 't3_environment_read': return {environmentId:state.wrongMachine??id,machine:state.machines[id]}
+      default: assert.fail('Unexpected action '+name)
+    }
+  }
+  const tools=new Proxy({},{get:(_,name)=>async params=>({structuredContent:await call(name.split('__').at(-1),params)})})
+  return {state,inventory,tools,call,collect:(id,overrides={})=>collectContext(tools,overrides,{environmentId:id}),
+    native:(context,environmentId)=>prepare(config,local,inventory,{...task,context,environmentId}),
+    bridge:(environmentId,overrides)=>route(call,config,{task:task.task,environmentId,overrides})}
+}
+
+test('first use with one device and no mappings needs no project search or alternate account',async()=>{
+  const f=fixture({members:['desk']})
+  const ctx=await f.collect()
+  assert.equal(ctx.rows.length,1)
+  assert.equal(ctx.rows[0].projectMatch,'current')
+  assert.deepEqual(f.native(ctx).target,{})
+  assert.deepEqual((await f.bridge()).target,{})
+  assert(!f.state.calls.some(([n])=>n==='t3_project_list'||n==='delegate_task'))
+})
+
+for(const id of ids) test('five-device routing from a fresh installation to '+id,async()=>{
+  const f=fixture()
+  const ctx=await f.collect(id)
+  const target=id==='desk'?{}:{environmentId:id,projectId:'p-'+id}
+  assert.equal(ctx.rows.length,1)
+  assert.equal(ctx.rows[0].environmentId,id)
+  const plan=f.native(ctx)
+  assert.deepEqual(plan.target,target)
+  assert.equal(plan.submitted,false)
+  assert.deepEqual(plan.next.arguments.target,target)
+  assert.deepEqual((await f.bridge(id)).target,target)
+  if(id!=='desk') assert.deepEqual(prepareProcessProbe({},'desk',f.inventory,ctx,id,5).target,target)
+  assert(f.state.calls.every(([n,args])=>!args.environmentId||args.environmentId===id))
+  assert(!f.state.calls.some(([n])=>n==='delegate_task'))
+  assert(!/private-|example\.test/.test(JSON.stringify(ctx)))
+})
+
+for(const best of ['lab-a','lab-b']) test('legacy pins plus automatic selection of '+best,async()=>{
+  const f=fixture({config:baseConfig,change:s=>{s.machines[best].cpuCount=32}})
+  const ctx=await f.collect()
+  assert.equal(ctx.rows.length,5)
+  assert.equal(ctx.rows.filter(r=>r.compatible).length,5)
+  assert.deepEqual(ctx.rows.map(r=>r.projectMatch),['current','configured','configured','repository','repository'])
+  assert.equal(f.native(ctx).environmentId,best)
+  assert.equal((await f.bridge()).environmentId,best)
+  for(const id of ids) assert.equal(f.native(ctx,id).environmentId,id)
+})
+
+test('either new device can be the source, with independent IDs and directories',async()=>{
+  for(const local of ids.slice(-2)) {
+    const f=fixture({local,config:baseConfig})
+    const ctx=await f.collect()
+    assert.equal(ctx.rows.filter(r=>r.compatible).length,5)
+    assert.deepEqual(f.native(ctx,local).target,{})
+    assert.equal(f.native(ctx,'desk').projectId,'p-desk')
+    assert.equal((await f.bridge('mini')).projectId,'p-mini')
+  }
+})
+
+test('legacy explicit project pairs work for non-Git workspaces with unrelated titles',async()=>{
+  const f=fixture({config:baseConfig,change:s=>{
+    s.projects.desk=[[{id:'p-desk',title:'Primary'}]]
+    s.projects.mini=[[{id:'other',title:'Primary'}],[{id:'p-mini',title:'Secondary'}]]
+  }})
+  const ctx=await f.collect()
+  assert.equal(f.native(ctx,'mini').projectId,'p-mini')
+  assert.equal((await f.bridge('mini')).projectId,'p-mini')
+  assert.throws(()=>f.native(ctx,'lab-a'),/no_compatible_target/)
+  assert.equal(ctx.rows.find(r=>r.environmentId==='lab-b').reason,'project_unmapped')
+})
+
+test('a unique, active repository identity wins across pages, never a title or a path',async()=>{
+  const f=fixture({change:s=>{
+    s.projects.desk=[[project('irrelevant','other')],[project('p-desk')]]
+    s.projects['lab-a']=[[{...project('first','other'),workspaceRoot:'same-folder'},
+      {...project('gone'),deletedAt:'past'}],[{...project('archive'),archivedAt:'past'},project('second')]]
+  }})
+  const ctx=await f.collect('lab-a')
+  assert.equal(f.native(ctx).projectId,'second')
+  assert.equal((await f.bridge('lab-a')).projectId,'second')
+  assert.equal(f.state.calls.filter(([n,p])=>n==='t3_project_list'&&p.cursor===1).length,4)
+})
+
+const unsafe=[
+  ['same title, path or project id alone',s=>{s.projects.mini=[[{id:'p-desk',title:'Work',workspaceRoot:'/workspace'}]]}],
+  ['duplicate repository on later page',s=>s.projects.mini.push([project('other')])],
+  ['same upstream, different fork',s=>{s.projects.mini[0][0].repositoryIdentity.origin={canonicalKey:'another'}}],
+  ['local repository identity absent',s=>{delete s.projects.desk[0][0].repositoryIdentity}],
+  ['archived destination',s=>{s.projects.mini[0][0].archivedAt='past'}],
+  ['deleted destination',s=>{s.projects.mini[0][0].deletedAt='past'}],
+  ['project list permission denied',s=>{s.reject=n=>n==='t3_project_list'}],
+  ['cursor loop',s=>{s.cycle=true}],
+  ['read-only link',s=>{s.links[0].access='read-only'}],
+  ['unrecognized access',s=>{s.links[0].access='unexpected'}],
+  ['missing access',s=>{delete s.links[0].access}],
+  ['offline',s=>{s.links[0].status='unreachable'}],
+  ['expired link',s=>{s.links[0].expiresAt='2001-01-01T00:00:00Z'}],
+  ['wrong provider instance',s=>{s.providers.mini[0].providerInstanceId='other'}],
+  ['different driver',s=>{s.providers.mini[0].driverKind='other'}],
+  ['no delegation privilege',s=>{s.providers.mini[0].canRunChildTask=false}],
+  ['duplicate provider',s=>s.providers.mini.push(structuredClone(cap))],
+  ['wrong model',s=>{s.providers.mini[0].models[0].id='other'}],
+  ['unsupported inherited setting',s=>{s.providers.mini[0].models[0].options=[]}],
+  ['missing model inventory',s=>{s.reject=(n,id)=>n==='orchestrator_capabilities'&&id==='mini'}],
+  ['missing session settings',s=>{s.source={}}],
+  ['no bound thread',s=>{s.thread.currentThreadId=null}],
+  ['wrong machine response',s=>{s.wrongMachine='server'}],
+  ['unreadable machine',s=>{s.reject=(n,id)=>n==='t3_environment_read'&&id==='mini'}],
+  ['invalid machine fields',s=>{s.machines.mini.memoryAvailableGb='NaN'}]
+]
+for(const [name,change] of unsafe) test('explicit device stops on '+name,async()=>{
+  const f=fixture({change})
+  const ctx=await f.collect('mini')
+  assert(!ctx.rows[0].compatible)
+  assert.throws(()=>f.native(ctx),/no_compatible_target|source_project_mismatch/)
+  await assert.rejects(f.bridge('mini'),/no_compatible_target|source_project_mismatch/)
+  assert(!f.state.calls.some(([n])=>n==='delegate_task'))
+})
+
+test('an explicit choice stays pinned through load, ranking and preparation',async()=>{
+  const f=fixture()
+  const ctx=await f.collect('lab-a')
+  assert.throws(()=>f.native(ctx,'lab-b'),/target_mismatch/)
+  assert.throws(()=>loadIds('desk',f.inventory,{context:ctx,environmentId:'mini'}),/target_mismatch/)
+  assert.deepEqual(loadIds('desk',f.inventory,{all:true,context:ctx}),['lab-a'])
+  assert.deepEqual(loadIds('desk',f.inventory,{all:true,environmentId:'lab-b'}),['lab-b'])
+  assert.throws(()=>f.native(ctx,''),/target_mismatch/)
+  await assert.rejects(f.collect('  '),/invalid_environment/)
+  const full=await f.collect()
+  assert.equal(select(full.rows,Date.now(),'mini').environmentId,'mini')
+  assert.equal(select(full.rows,Date.now(),'missing'),undefined)
+  assert.equal(select(full.rows.map(r=>({...r,access:'read-only'}))),undefined)
+  const unknown=await f.collect('not-linked')
+  assert.throws(()=>f.native(unknown),/no_compatible_target/)
+  await assert.rejects(f.bridge('not-linked'),/no_compatible_target/)
+})
+
+test('unverified CLI links never authorize a remote request, but metrics survive',async()=>{
+  const f=fixture({cli:false})
+  const ctx=await f.collect()
+  assert.equal(f.inventory.source,'configuration')
+  assert.equal(ctx.rows.length,5)
+  assert(ctx.rows.every(r=>r.machine))
+  assert.equal(ctx.rows.filter(r=>r.compatible).length,1)
+  assert.throws(()=>f.native(ctx,'lab-a'),/no_compatible_target/)
+  assert.deepEqual(loadIds('desk',f.inventory,{context:ctx,all:true}),ids)
+  const rows=ids.map(environmentId=>({environmentId,error:'snapshot_unavailable'}))
+  const load=mergeLoad('desk',rows,ctx,{},Date.now())
+  assert(load.partial)
+  assert(load.devices.every(r=>r.cpuCount>0&&r.processError==='processes_unavailable'))
+  assert.throws(()=>mergeLoad('desk',rows,ctx,{},Date.now()+20000),/snapshot_unavailable/)
+  assert.throws(()=>loadIds('mini',f.inventory,{context:ctx}),/source_project_mismatch/)
+})
+
+test('unbound identity, duplicate links and malformed CLI data do not become live targets',()=>{
+  const links=[{environmentId:'mini',status:'reachable',access:'auto'}]
+  let called=false
+  const unbound=discoverDevices(null,baseConfig,()=>{called=true})
+  assert(!called)
+  assert.equal(unbound.error,'environment_unbound')
+  assert(unbound.devices.every(d=>d.status==='unknown'&&!d.local))
+  for(const list of [{},[...links,...links],[null],[{environmentId:'desk'}]])
+    assert.equal(discoverDevices('desk',baseConfig,()=>list).source,'configuration')
+})
+
+test('native checks live access again and rejects fabricated or mismatched project mappings',async()=>{
+  const f=fixture()
+  const ctx=await f.collect('lab-a')
+  const row=ctx.rows[0]
+  const live=structuredClone(f.inventory)
+  live.devices.find(x=>x.environmentId==='lab-a').access='read-only'
+  assert.throws(()=>prepare({},'desk',live,{...task,context:ctx}),/no_compatible_target/)
+  assert.throws(()=>f.native({...ctx,rows:[{...row,projectMatch:'configured'}]}),/no_compatible_target/)
+  assert.throws(()=>f.native({...ctx,sourceBound:false}),/source_project_mismatch/)
+  assert.throws(()=>f.native({...ctx,rows:[row,row]}),/duplicate_environment/)
+  assert.throws(()=>f.native({...ctx,rows:[{...row,sampledAt:Date.now()-16000}]}),/no_compatible_target/)
+  assert.throws(()=>f.native({...ctx,rows:[{...row,sampledAt:Date.now()+12000}]}),/no_compatible_target/)
+  assert.throws(()=>prepare({desk:{projectId:'elsewhere'}},'desk',f.inventory,{...task,context:ctx}),
+    /source_project_mismatch/)
+  for(const config of [{mini:{projectId:'unknown'}},{...baseConfig,mini:{projectId:'unknown'}}]) {
+    const chosen=fixture({config})
+    const sample=await chosen.collect('mini')
+    assert.throws(()=>chosen.native(sample),/no_compatible_target/)
+    await assert.rejects(chosen.bridge('mini'),/no_compatible_target/)
+  }
+})
+
+test('explicit model settings must be supported, including false and intentionally empty options',async()=>{
+  const f=fixture()
+  for(const overrides of [{options:{speed:'unknown'}},{options:{other:'fast'}},{driverKind:'wrong'}]) {
+    const ctx=await f.collect('mini',overrides)
+    assert.throws(()=>f.native(ctx),/no_compatible_target/)
+    await assert.rejects(f.bridge('mini',overrides),/no_compatible_target/)
+  }
+  for(const overrides of [{options:{}},{options:{speed:false}},{model:'tiny',driverKind:'mock'}]) {
+    const ctx=await f.collect('mini',overrides)
+    const expected={environmentId:'mini',projectId:'p-mini',...overrides}
+    assert.deepEqual(f.native(ctx).target,expected)
+    assert.deepEqual((await f.bridge('mini',overrides)).target,expected)
+  }
+})
+
+test('CLI source mismatch and read-only environments still expose safe telemetry',async()=>{
+  const f=fixture({config:{desk:{projectId:'different'}}})
+  const ctx=await f.collect()
+  assert(!ctx.sourceBound)
+  assert(ctx.rows.every(r=>!r.compatible&&r.machine))
+  assert.throws(()=>f.native(ctx),/source_project_mismatch/)
+  await assert.rejects(f.bridge(),/source_project_mismatch/)
+  const limited=fixture({change:s=>{s.links[0].access='read-only'}})
+  const sample=await limited.collect()
+  assert(sample.rows.find(r=>r.environmentId==='mini').machine)
+  assert(!limited.state.calls.some(([name,a])=>name==='t3_project_list'&&a.environmentId==='mini'))
+})
+
+test('Windows, macOS and Linux monitor defaults are independent, overrides and missing data work',()=>{
+  assert.equal(monitorDir({APPDATA:'Roaming'},'win32','base'),join('Roaming','Token Monitor'))
+  assert.equal(monitorDir({},'win32','base'),join('base','AppData','Roaming','Token Monitor'))
+  assert.equal(monitorDir({APPDATA:'ignore'},'darwin','base'),join('base','Library','Application Support','Token Monitor'))
+  assert.equal(monitorDir({XDG_CONFIG_HOME:'xdg'},'linux','base'),join('xdg','Token Monitor'))
+  assert.equal(monitorDir({},'linux','base'),join('base','.config','Token Monitor'))
+  assert.equal(monitorDir({TOKEN_MONITOR_DIR:'explicit'},'linux','base'),'explicit')
+  assert.throws(()=>tokens(join(root,'missing-fixture','never-created')),/token_monitor_unavailable/)
+})
+
+test('a failed OS process command still yields system metrics',async()=>{
+  const sample=await snapshot(3,async()=>{throw Error('permission denied')})
+  assert.equal(sample.processError,'processes_unavailable')
+  assert.equal(sample.processes,undefined)
+  assert(Number.isFinite(sample.memoryTotalGb))
+  for(const invalid of [0,31,1.5,'1']) await assert.rejects(snapshot(invalid),/invalid_limit/)
+})
+
+function scratch(t) {
+  const dir=mkdtempSync(join(tmpdir(),'morety3code test '))
+  t.after(()=>{
+    if(dir.startsWith(join(tmpdir(),'morety3code test '))) rmSync(dir,{recursive:true,force:true})
+  })
+  return dir
+}
+
+test('install in paths with spaces, repeat safely, and load the standalone skill context',async t=>{
+  const dir=join(scratch(t),'my skills')
+  assert.deepEqual(installSkills(dir).add,skills)
+  assert(!existsSync(dir))
+  assert.equal(installSkills(dir,{apply:true}).add.length,8)
+  assert.deepEqual(installSkills(dir,{apply:true}).unchanged,skills)
+  assert.equal(readdirSync(dir).length,8)
+  const helper=readFileSync(join(dir,'more-t3-code','context.js'),'utf8')
+  const load=runInNewContext(helper+'\ncollectContext')
+  const sample=await load(fixture().tools)
+  assert.equal(sample.rows.filter(r=>r.compatible).length,5)
+  assert.equal(registration.name,'more-t3-code')
+  assert.equal(registration.server.args.length,1)
+  assert.equal(registration.server.command,process.execPath)
+  const out=execFileSync(process.execPath,[join(root,'install.js'),'--skills-dir',dir,'--apply'],{encoding:'utf8',cwd:dir})
+  assert(out.includes('t3_mcp_server_update'))
+  assert(out.includes(JSON.stringify(registration.server.args[0])))
+})
+
+test('a single same-name skill conflict prevents every write, including on an upgrade',t=>{
+  const dir=scratch(t),file=join(dir,'deletefamily','SKILL.md')
+  mkdirSync(join(dir,'deletefamily'))
+  writeFileSync(file,'another package')
+  assert.deepEqual(installSkills(dir,{apply:true}).conflicts,['deletefamily'])
+  assert.deepEqual(readdirSync(dir),['deletefamily'])
+  assert.equal(readFileSync(file,'utf8'),'another package')
+})
+
+async function stdio(t,dir,extra={}) {
+  const c=new Client({name:'isolated-check',version:'1'})
+  const {command,args}=registration.server
+  const env={T3CODE_HOME:dir,T3CODE_CLI_PATH:join(dir,'unavailable-cli'),T3CODE_THREAD_ID:'',
+    TOKEN_MONITOR_DIR:join(dir,'missing'),T3_MCP_URL:'',MORE_T3_CONFIG:'',...extra}
+  t.after(()=>c.close())
+  await c.connect(new StdioClientTransport({command,args,cwd:tmpdir(),env,stderr:'ignore'}))
+  return async(name,params={})=>{
+    const result=await c.callTool({name,arguments:params})
+    if(result.structuredContent) return result.structuredContent
+    try {return JSON.parse(result.content[0].text)}
+    catch {throw Error(name+'_schema_rejected')}
+  }
+}
+
+test('stdio works without a runtime, private mappings, TokenMonitor, SSH or global CLI',async t=>{
+  const dir=scratch(t)
+  const config=join(dir,'empty config.json')
+  writeFileSync(config,'{}')
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:config})
+  const inventory=await call('devices')
+  assert.equal(inventory.error,'environment_unbound')
+  assert.deepEqual(inventory.devices,[])
+  const load=await call('device_load')
+  assert(load.partial&&load.devices[0].local&&load.devices[0].memoryTotalGb>0)
+  assert.equal((await call('token_usage')).error,'token_monitor_unavailable')
+  assert.equal((await call('device_load',{environmentId:'unknown'})).error,'environment_unbound')
+  assert.equal((await call('auto_delegate',{task:'preview'})).error,'native_context_required')
+  assert(!existsSync(join(dir,'missing')))
+})
+
+test('a malformed private mapping blocks routing with no raw error data',async t=>{
+  const dir=scratch(t),path=join(dir,'invalid config.json')
+  writeFileSync(path,'{"broken":"do-not-display"')
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path})
+  assert.deepEqual(await call('devices'),{error:'invalid_configuration'})
+  assert.deepEqual(await call('auto_delegate',{task:'x'}),{error:'invalid_configuration'})
+})
+
+test('real stdio with a fake CLI discovers five devices, loads unconfigured metrics and prepares without submission',async t=>{
+  const dir=scratch(t),f=fixture()
+  const cli=join(dir,process.platform==='win32'?'fake t3.cmd':'fake t3')
+  const mappings=join(dir,'my config.json')
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk\n')
+  writeFileSync(mappings,'\uFEFF{}')
+  const linksFile=join(dir,'links.json')
+  writeFileSync(linksFile,JSON.stringify(f.state.links))
+  writeFileSync(cli,process.platform==='win32'?
+    '@echo off\r\nif not "%*"=="environment list --json" exit /b 2\r\ntype "%~dp0links.json"\r\n':
+    '#!/bin/sh\n[ "$*" = "environment list --json" ] || exit 2\ncat "$T3CODE_HOME/links.json"\n')
+  chmodSync(cli,0o700)
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:cli,MORE_T3_CONFIG:mappings})
+  const inventory=await call('devices')
+  assert.equal(inventory.source,'t3_cli')
+  assert.deepEqual(inventory.devices.map(x=>x.environmentId),ids)
+  assert(!JSON.stringify(inventory).includes('private-'))
+  const ctx=await f.collect()
+  const load=await call('device_load',{context:ctx,all:true})
+  assert.equal(load.devices.length,5)
+  assert(load.partial)
+  assert(load.devices.slice(1).every(d=>d.cpuCount>0&&d.processError==='processes_unavailable'))
+  for(const id of ids.slice(-2)) {
+    const context=await f.collect(id)
+    const result=await call('auto_delegate',{...task,context})
+    assert.equal(result.submitted,false)
+    assert.equal(result.status,'native_dispatch_required')
+    assert.deepEqual(result.next.arguments.target,{environmentId:id,projectId:'p-'+id})
+    const sample=await call('device_load',{context,all:true})
+    assert.deepEqual(sample.devices.map(d=>d.environmentId),[id])
+  }
+  const context=await f.collect('lab-b')
+  const preview=await call('prepare_process_probe',{environmentId:'lab-b',context,limit:2})
+  assert.equal(preview.submitted,false)
+  assert.equal(preview.target.environmentId,'lab-b')
+  assert.equal((await call('auto_delegate',{...task,context,environmentId:'mini'})).error,'target_mismatch')
+  f.state.links.at(-1).access='read-only'
+  writeFileSync(linksFile,JSON.stringify(f.state.links))
+  assert.equal((await call('auto_delegate',{...task,context})).error,'no_compatible_target')
+  const fresh=await f.collect()
+  assert.equal((await call('select_device',{rows:fresh.rows,environmentId:'mini'})).selected.environmentId,'mini')
+})
+
+test('the collector accepts a text-only tool transport and never forwards repository URLs',async()=>{
+  const f=fixture({change:s=>{
+    for(const pages of Object.values(s.projects))
+      pages[0][0].repositoryIdentity.locator={remoteUrl:'private-locator'}
+  }})
+  const tools=new Proxy({},{get:(_,name)=>async params=>({
+    content:[{type:'text',text:JSON.stringify((await f.tools[name](params)).structuredContent)}]
+  })})
+  const context=await collectContext(tools)
+  assert.equal(context.rows.filter(r=>r.compatible).length,5)
+  assert(!JSON.stringify(context).includes('private-'))
+})
+
+test('synthetic Token Monitor data is aggregated without account or stream names',t=>{
+  const dir=scratch(t)
+  const {DatabaseSync}=process.getBuiltinModule('node:sqlite')
+  const db=new DatabaseSync(join(dir,'limits-history.sqlite'))
+  try {
+    db.exec("CREATE TABLE streams(id TEXT,account TEXT,failed INTEGER);"+
+      "CREATE TABLE runs(id INTEGER,stream TEXT,value REAL,unit TEXT,balance REAL,reset INTEGER,until INTEGER);"+
+      "INSERT INTO streams VALUES('stream-one','fictional-A',0),('stream-two','fictional-B',1);"+
+      "INSERT INTO runs VALUES(1,'stream-one',1,'pp',3,5,10),(2,'stream-one',2,'pp',4,6,11),(3,'stream-two',3,'pp',5,7,11)")
+  } finally {db.close()}
+  const data=tokens(dir)
+  assert.equal(data.archiveError,'archive_unavailable')
+  assert.equal(data.limits.length,2)
+  assert.equal(new Set(data.limits.map(r=>r.accountAlias)).size,2)
+  assert.equal(data.limits.find(r=>r.failed===0).value,2)
+  assert(!/fictional-|stream-(one|two)/.test(JSON.stringify(data)))
+})
+
+test('zero weight, lost permissions and a missing explicit config file cannot silently change device',async t=>{
+  const f=fixture({config:{'lab-a':{weight:0}}})
+  const ctx=await f.collect('lab-a')
+  assert.throws(()=>f.native(ctx),/no_compatible_target/)
+  await assert.rejects(f.bridge('lab-a'),/no_compatible_target/)
+  const dir=scratch(t),file=join(dir,'not present.json')
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:file})
+  assert.equal((await call('devices')).error,'invalid_configuration')
+  assert(!existsSync(file))
+})

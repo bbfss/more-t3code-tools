@@ -17,7 +17,7 @@ for(const local of [true,false]) test('async target local='+local,async()=>{
   const calls=[]
   const call=async(name,args)=>{
     calls.push([name,args])
-    return {t3_environment_links:{environmentId:'a',links:[{environmentId:'b',status:'reachable'}]},
+    return {t3_environment_links:{environmentId:'a',links:[{environmentId:'b',status:'reachable',access:'auto'}]},
       t3_environment_read:{machine},orchestrator_capabilities:{inheritedProviderInstanceId:'session',inheritedModel:'test-model',providers:[
         {providerInstanceId:'session',canRunChildTask:true,models:[{id:'test-model'}]}]},
       t3_thread_list:{projectId:'p',currentThreadId:'root'},t3_project_list:{projects:[{id:'p'}]},
@@ -171,7 +171,8 @@ function host(provider,model,source={inheritedProviderInstanceId:'parent',inheri
       case 'orchestrator_capabilities':
         if(!params.search) return source
         return {inheritedProviderInstanceId:'other',inheritedModel:'beta',providers:[
-          {providerInstanceId:provider,canRunChildTask:true,models:[{id:model}]}]}
+          {providerInstanceId:provider,canRunChildTask:true,models:[{id:model,
+            options:[{id:'reasoningEffort',values:['high']}]}]}]}
       default: assert.fail(name)
     }
   }

@@ -4,33 +4,60 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
 import {z} from 'zod'
 import {readFileSync,existsSync} from 'node:fs'
 import {spawn} from 'node:child_process'
-import {parseCliArgs,callTool} from 't3-delete-sessions/src/server.js'
+import {homedir} from 'node:os'
+import {join} from 'node:path'
 import {snapshot,tokens} from './monitor.js'
 import {family,localCleaner} from './family.js'
-import {discoverDevices,prepare,mergeLoad,prepareProcessProbe} from './native.js'
+import {discoverDevices,prepare,mergeLoad,loadIds,prepareProcessProbe} from './native.js'
 import {route,select,withHost,hostStatus} from './route.js'
+import pkg from './package.json' with {type:'json'}
 
+const idSchema=z.string().trim().min(1)
 const path=process.env.MORE_T3_CONFIG||new URL('./devices.json',import.meta.url)
-const config=existsSync(path)?JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')):{}
-const identity=async()=> (await callTool('inspect_target',{},parseCliArgs(['--auto-local']))).environment_id
+const mappings=z.record(idSchema,z.object({
+  label:z.string().optional(),projectId:idSchema.optional(),weight:z.number().optional(),
+  alwaysOn:z.boolean().optional(),ssh:z.array(z.string()).optional()
+}))
+function readConfig() {
+  try {
+    if(!existsSync(path)&&!process.env.MORE_T3_CONFIG) return {}
+    return mappings.parse(JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')))
+  } catch {return null}
+}
+const config=readConfig()
+async function identity(optional=false) {
+  let id
+  const home=process.env.T3CODE_HOME||join(homedir(),'.t3')
+  try {id=readFileSync(join(home,'userdata','environment-id'),'utf8').trim()}
+  catch {}
+  if(!id&&!optional) throw Error('environment_unbound')
+  return id||null
+}
 const overrides=z.strictObject({
   driverKind:z.string().trim().min(1).optional(),
   providerInstanceId:z.string().trim().min(1).optional(),
   model:z.string().trim().min(1).optional(),
   options:z.record(z.string(),z.union([z.string(),z.boolean()])).optional()
 }).optional()
+// Offline or read-only devices may have no project or metrics. select() excludes
+// incomplete rows without discarding the usable machines in the same sample.
+const row=z.object({
+  environmentId:idSchema,projectId:idSchema.optional(),compatible:z.boolean(),
+  status:z.string().optional(),access:z.string().optional(),
+  projectMatch:z.enum(['current','configured','repository']).optional(),
+  sampledAt:z.number().int().optional(),machine:z.object({
+    cpuCount:z.number(),cpuUsedPercent:z.number().nullable(),
+    memoryAvailableGb:z.number(),memoryTotalGb:z.number(),diskFreeGb:z.number().nullable().optional(),
+    pressure:z.object({memory:z.string(),cpu:z.string(),io:z.string(),disk:z.string()}).optional()
+  }).optional()
+})
 const context=z.object({
-  overrides,
-  environmentId:z.string().min(1),projectId:z.string().min(1),
-  rows:z.array(z.object({
-    environmentId:z.string().min(1),projectId:z.string().min(1),compatible:z.boolean(),
-    sampledAt:z.number().int(),machine:z.object({cpuCount:z.number(),cpuUsedPercent:z.number().nullable(),
-      memoryAvailableGb:z.number(),memoryTotalGb:z.number(),diskFreeGb:z.number().nullable().optional(),
-      pressure:z.object({memory:z.string(),cpu:z.string(),io:z.string(),disk:z.string()}).optional()})
-  })).max(100)
+  overrides,environmentId:idSchema,projectId:idSchema.optional(),sourceBound:z.boolean().optional(),
+  requestedEnvironmentId:idSchema.optional(),rows:z.array(row).max(1000)
 })
 const limit=z.number().int().min(1).max(30).default(5)
 async function worker(q) {
+  if(!config) throw Error('invalid_configuration')
   if(q.environmentId!==await identity()) throw Error('target_mismatch')
   if(q.action==='snapshot') return snapshot(limit.parse(q.limit))
   if(!['preview','children','remote'].includes(q.action)) throw Error('invalid_peer_request')
@@ -63,11 +90,13 @@ if(process.argv[2]==='--peer') {
     process.stdout.write(JSON.stringify(data))
   } catch {process.exitCode=1}
 } else {
-  const server=new McpServer({name:'more-t3-code',version:'0.2.1'})
+  const server=new McpServer({name:'more-t3-code',version:pkg.version})
   function tool(name,description,inputSchema,fn,readOnlyHint=true) {
     server.registerTool(name,{description,inputSchema,annotations:{readOnlyHint,
       destructiveHint:name==='deletefamily'}},async args=>{
       try {
+        if(!config&&!['token_usage','oauth_login','oauth_status','select_device'].includes(name))
+          throw Error('invalid_configuration')
         const data=await fn(args)
         return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]}
       } catch(e) {
@@ -92,35 +121,47 @@ if(process.argv[2]==='--peer') {
   },false)
   tool('token_usage','Local TokenMonitor archive totals and latest quota samples. pp is percentage points. No account names.',{},()=>tokens())
   tool('devices','Check live T3 CLI link status and project mapping. No browser login.',{},
-    async()=>discoverDevices(await identity(),config))
-  tool('device_load','CPU, memory, free disk and top processes by RSS. Local by default. all queries configured peers.',
-    {environmentId:z.string().optional(),all:z.boolean().default(false),context:context.optional(),limit},async a=>{
-      const id=await identity()
-      const ids=a.all?[...new Set([id,...Object.keys(config)])]:[a.environmentId||id]
-      const receivedAt=Date.now()
+    async()=>discoverDevices(await identity(true),config))
+  tool('device_load','CPU, memory, free disk and top processes by RSS. Local by default. all includes linked devices. An explicit device limits the request.',
+    {environmentId:idSchema.optional(),all:z.boolean().default(false),context:context.optional(),limit},async a=>{
+      const id=await identity(true)
+      if(!id) {
+        if(a.environmentId||a.context) throw Error('environment_unbound')
+        const local=await snapshot(a.limit)
+        return {devices:[{...local,local:true}],partial:true,warning:'environment_unbound'}
+      }
+      const inventory=a.all&&!a.environmentId&&!a.context?.requestedEnvironmentId?
+        discoverDevices(id,config):{devices:[]}
+      const ids=loadIds(id,inventory,a)
       const rows=await Promise.all(ids.map(async environmentId=>{
-        try {return {environmentId,...await (id===environmentId?snapshot(a.limit):
-          peer({environmentId,action:'snapshot',limit:a.limit}))}}
+        try {
+          if(id===environmentId) return {environmentId,...await snapshot(a.limit)}
+          const row=a.context?.rows.find(r=>r.environmentId===environmentId)
+          const link=inventory.devices.find(d=>d.environmentId===environmentId)
+          const status=row?.status??link?.status
+          if(status&&status!=='reachable'&&status!=='unknown')
+            return {environmentId,status,error:'snapshot_unavailable'}
+          return {environmentId,...await peer({environmentId,action:'snapshot',limit:a.limit})}
+        }
         catch {return {environmentId,error:'snapshot_unavailable'}}
       }))
-      return mergeLoad(id,rows,a.context,config,receivedAt)
+      return mergeLoad(id,rows,a.context,config)
     })
   tool('prepare_process_probe','Prepare one read-only native child for a device without SSH. Does not submit it. Inherits session settings unless explicitly requested in context.overrides. Requires fresh T3 context.',
-    {environmentId:z.string().min(1),context,limit},async a=>{
+    {environmentId:idSchema,context,limit},async a=>{
       const id=await identity()
       return prepareProcessProbe(config,id,discoverDevices(id,config),a.context,a.environmentId,a.limit)
     })
   tool('select_device','Rank recent compatible T3 snapshots. Does not dispatch.',
-    {rows:z.array(z.object({environmentId:z.string(),projectId:z.string(),status:z.string(),
-      compatible:z.boolean(),sampledAt:z.number(),weight:z.number().optional(),alwaysOn:z.boolean().optional(),
-      machine:z.object({cpuCount:z.number(),cpuUsedPercent:z.number().nullable(),memoryAvailableGb:z.number(),
-        memoryTotalGb:z.number()})}))},({rows})=>{
-      const selected=select(rows)
+    {environmentId:idSchema.optional(),rows:z.array(row.extend({
+      weight:z.number().optional(),alwaysOn:z.boolean().optional()
+    }))},({rows,environmentId})=>{
+      const selected=select(rows,Date.now(),environmentId)
       if(!selected) throw Error('no_compatible_target')
       return {selected}
     })
   tool('auto_delegate','Inherit session provider, model and options. Explicit overrides belong in context.overrides or top-level overrides for bridge only. Pass fresh native T3 context to prepare a delegate_task without login. native_dispatch_required is NOT submitted. Only an explicitly configured thread-bound bridge can submit directly.',
-    {overrides,context:context.optional(),task:z.string().trim().min(1),title:z.string().optional(),environmentId:z.string().optional(),
+    {overrides,context:context.optional(),task:z.string().trim().min(1),title:z.string().optional(),environmentId:idSchema.optional(),
       dryRun:z.boolean().default(true),clientRequestId:z.string().min(1).optional()},
     async a=>{
       if(a.context) {

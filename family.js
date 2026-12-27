@@ -1,10 +1,11 @@
-import {callTool,parseCliArgs} from 't3-delete-sessions/src/server.js'
 import {mkdirSync,writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 
 export async function localCleaner({environmentId,threadId,action,receipts=[],confirm=false}) {
+  const {callTool,parseCliArgs}=await import('t3-delete-sessions/src/server.js')
+    .catch(()=>{throw Error('cleanup_dependency_unavailable')})
   const config=parseCliArgs(['--auto-local'])
   const call=(name,args)=>callTool(name,args,config)
   const t=await call('inspect_target')

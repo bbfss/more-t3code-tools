@@ -1,36 +1,79 @@
-﻿import {execT3Cli} from 't3-delete-sessions/bin/platform.js'
-import {parseCliArgs} from 't3-delete-sessions/src/server.js'
+﻿import {homedir} from 'node:os'
+import {join} from 'node:path'
+import {existsSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
 import {makeTarget,select} from './route.js'
+import {linkedStatus,writable} from './skills/more-t3-code/context.js'
 
-export function discoverDevices(id,config,list=()=>{
-  const cli=parseCliArgs(['--auto-local']).t3Cli
-  return JSON.parse(execT3Cli(cli,['environment','list','--json']))
-}) {
-  if(!id) throw Error('environment_unbound')
+function listLinks() {
+  const options={timeout:12000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}
+  const args=['environment','list','--json']
+  if(process.platform==='win32') {
+    // Keep the CLI path out of command text. PowerShell can invoke .cmd shims as well as .exe files.
+    // Some stdio clients omit PATHEXT. PowerShell reads it before executing the script.
+    if(!process.env.PATHEXT) options.env={...process.env,PATHEXT:'.COM;.EXE;.BAT;.CMD'}
+    const command="$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "+
+      "$cli=if($env:T3CODE_CLI_PATH){$env:T3CODE_CLI_PATH}elseif(Get-Command t3.cmd -ErrorAction SilentlyContinue){'t3.cmd'}else{'t3'}; "+
+      "& $cli environment list --json; exit $LASTEXITCODE"
+    return JSON.parse(execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],options))
+  }
+  const cli=process.env.T3CODE_CLI_PATH||'t3'
+  try {return JSON.parse(execFileSync(cli,args,options))}
+  catch(e) {
+    if(e.code!=='ENOENT'||process.env.T3CODE_CLI_PATH) throw e
+    const fallback=[join(homedir(),'.local/bin/t3'),'/opt/homebrew/bin/t3','/usr/local/bin/t3'].find(existsSync)
+    if(!fallback) throw e
+    return JSON.parse(execFileSync(fallback,args,options))
+  }
+}
+
+export function discoverDevices(id,config,list=listLinks) {
   let links
-  try {links=list(); if(!Array.isArray(links)) throw Error()}
+  try {
+    links=id?list():null
+    if(!Array.isArray(links)||links.some(x=>!x?.environmentId||x.environmentId===id)||
+      new Set(links.map(x=>x.environmentId)).size!==links.length) throw Error()
+  }
   catch {links=null}
   const map=new Map(links?.map(x=>[x.environmentId,x]))
-  return {source:links?'t3_cli':'configuration',devices:[...new Set([id,...map.keys(),...Object.keys(config)])].map(environmentId=>{
+  const ids=new Set([...(id?[id]:[]),...map.keys(),...Object.keys(config)])
+  return {source:links?'t3_cli':'configuration',...id?{}:{error:'environment_unbound'},devices:[...ids].map(environmentId=>{
     const x=map.get(environmentId),local=environmentId===id
     return {environmentId,local,label:config[environmentId]?.label??x?.label,
       projectId:config[environmentId]?.projectId,
-      status:local?'reachable':x?.status??(links?'unlinked':'unknown'),access:x?.access}
+      status:local?'reachable':links?linkedStatus(x):'unknown',access:x?.access}
   })}
 }
 
+function requested(context,environmentId) {
+  const pinned=context?.requestedEnvironmentId
+  if(pinned!==undefined&&environmentId!==undefined&&pinned!==environmentId)
+    throw Error('target_mismatch')
+  const id=environmentId??pinned
+  if(id!==undefined&&!id.trim()) throw Error('invalid_environment')
+  return id
+}
+
 export function prepare(config,localId,inventory,{context,task,title,environmentId,clientRequestId,dryRun=true},now=Date.now()) {
-  if(!context?.projectId||context.projectId!==config[localId]?.projectId||
-    context.environmentId!==localId) throw Error('source_project_mismatch')
+  const source=config[localId]?.projectId
+  if(!localId||!context?.projectId||context.environmentId!==localId||context.sourceBound===false||
+    (source?context.projectId!==source:context.sourceBound!==true)) throw Error('source_project_mismatch')
+  const only=requested(context,environmentId)
   const seen=new Set(),candidates=[]
   for(const row of context.rows) {
     const id=row.environmentId
     if(seen.has(id)) throw Error('duplicate_environment')
     seen.add(id)
-    if(environmentId&&environmentId!==id) continue
-    const option=config[id],link=inventory.devices.find(x=>x.environmentId===id)
-    if(!option?.projectId||row.projectId!==option.projectId||!link||
-      link.status!=='reachable'||link.access==='read-only'||!row.compatible) continue
+    if(only!==undefined&&only!==id) continue
+    const option=config[id]??{},link=inventory.devices.find(x=>x.environmentId===id)
+    if(!row.projectId||!row.compatible||link?.status!=='reachable'||
+      row.status!=null&&row.status!=='reachable'||option.projectId&&row.projectId!==option.projectId) continue
+    if(id===localId) {
+      if(row.projectId!==context.projectId) continue
+    } else {
+      if(inventory.source!=='t3_cli'||!writable(link.access)) continue
+      if(!(source&&option.projectId)&&!(context.sourceBound&&row.projectMatch==='repository')) continue
+    }
     candidates.push({...row,status:link.status,weight:option.weight,alwaysOn:option.alwaysOn})
   }
   const selected=select(candidates,now)
@@ -44,14 +87,23 @@ export function prepare(config,localId,inventory,{context,task,title,environment
     next:{tool:'delegate_task',arguments:{task,title,clientRequestId,target,mode:'async',isolation:'shared'}}}
 }
 
+export function loadIds(id,inventory,{environmentId,all,context}) {
+  if(context&&context.environmentId!==id) throw Error('source_project_mismatch')
+  const only=requested(context,environmentId)
+  if(only!==undefined) return [only]
+  if(!all) return [id]
+  return [...new Set([id,...inventory.devices.map(d=>d.environmentId),
+    ...(context?.rows??[]).map(r=>r.environmentId)])]
+}
+
 export function mergeLoad(id,measurements,context,config,now=Date.now()) {
-  if(context&&(context.environmentId!==id||!context.projectId||context.projectId!==config[id]?.projectId))
-    throw Error('source_project_mismatch')
+  if(context&&context.environmentId!==id) throw Error('source_project_mismatch')
   const devices=measurements.map(x=>{
     const r=context?.rows.find(r=>r.environmentId===x.environmentId)
-    if(!r||!r.machine||r.sampledAt<now-15000||r.sampledAt>now+5000) return x
+    if(!r||!r.machine||!Number.isFinite(r.sampledAt)||r.sampledAt<now-15000||r.sampledAt>now+5000)
+      return r?.status?{...x,status:r.status}:x
     const {error,...local}=x
-    return {...local,...r.machine,sampledAt:r.sampledAt,source:'t3_environment_read',
+    return {...local,...r.machine,status:r.status,sampledAt:r.sampledAt,source:'t3_environment_read',
       processSampledAt:local.sampledAt,...error?{processError:'processes_unavailable'}:{}}
   })
   if(devices.every(r=>r.error)) throw Error('snapshot_unavailable')
@@ -61,7 +113,7 @@ export function prepareProcessProbe(config,id,inventory,context,peerId,limit,now
   if(!Number.isInteger(limit)||limit<1||limit>30||peerId===id) throw Error('invalid_probe')
   const row=context?.rows.find(x=>x.environmentId===peerId)
   if(!row) throw Error('no_compatible_target')
-  const task='仅做一次本机只读进程采样，禁止写文件、修改服务、终止进程、联网、再委派或读取密钥。用 ps -axo pid=,rss=,comm=（Windows 用 Get-Process 的 Id、WorkingSet64、ProcessName）按常驻内存从大到小排序，仅保留前 '+limit+' 项。只返回 JSON 对象，字段为 sampledAt（Unix 毫秒）和 processes 数组，每项仅 pid、name（文件名，去掉路径）、rss（字节，ps 输出乘 1024）。不返回命令行、路径或环境变量。管家业务仅用 butler 命令，不导入或调整 butler_engine。'
+  const task='仅做一次本机只读进程采样，禁止写文件、修改服务、终止进程、联网、再委派或读取密钥。用 ps -axo pid=,rss=,comm=（Windows 用 Get-Process 的 Id、WorkingSet64、ProcessName）按常驻内存从大到小排序，仅保留前 '+limit+' 项。只返回 JSON 对象，字段为 sampledAt（Unix 毫秒）和 processes 数组，每项仅 pid、name（文件名，去掉路径）、rss（字节，ps 输出乘 1024）。不返回命令行、路径或环境变量。'
   return prepare(config,id,inventory,{context,task,title:'只读进程采样',environmentId:peerId,
     clientRequestId:'rss-'+peerId+'-'+row.sampledAt,dryRun:false},now)
 }

@@ -1,4 +1,6 @@
 import {cached} from './oauth.js'
+import pkg from './package.json' with {type:'json'}
+import {collectFromHost,writable} from './skills/more-t3-code/context.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -15,7 +17,7 @@ export async function withHost(fn,authorized) {
   if(!auth&&(!['localhost','127.0.0.1','[::1]'].includes(url.hostname)||url.username||url.password))
     throw Error('loopback_required')
   const token=auth?.token??process.env.T3_MCP_TOKEN
-  const client=new Client({name:'more-t3-code',version:'0.2.1'})
+  const client=new Client({name:'more-t3-code',version:pkg.version})
   try {
     await client.connect(new StreamableHTTPClientTransport(url,{
       fetch:async(input,init)=>{
@@ -56,12 +58,14 @@ export async function devices(call) {
   }))
 }
 
-export function select(rows,now=Date.now()) {
+export function select(rows,now=Date.now(),environmentId) {
   const ranked=[]
   for(const r of rows) {
+    if(!r.environmentId||environmentId!==undefined&&r.environmentId!==environmentId||
+      r.access!=null&&!writable(r.access)) continue
     const {cpuCount:n,cpuUsedPercent:c,memoryAvailableGb:a,memoryTotalGb:t}=r.machine||{}
     const w=r.weight??50
-    if(!r.projectId||!r.compatible||r.status!=='reachable'||
+    if(!r.projectId||r.compatible!==true||r.status!=='reachable'||
       ![n,c,a,t,w,r.sampledAt].every(Number.isFinite)||now-r.sampledAt>15000||
       r.sampledAt-now>5000||n<=0||c<0||c>=95||t<=0||a/t<=.05||a>t||w<=0) continue
     ranked.push({...r,score:w*n*(1-c/100)*a/t})
@@ -70,45 +74,23 @@ export function select(rows,now=Date.now()) {
 }
 
 export async function route(call,config,{task,title,environmentId,dryRun=true,clientRequestId,overrides={}}) {
-  const rows=await devices(call)
-  const local=rows.find(r=>r.local)
-  const ctx=await call('t3_thread_list',{limit:1})
-  if(!ctx.currentThreadId||!ctx.projectId||ctx.projectId!==config[local?.environmentId]?.projectId)
-    throw Error('source_project_mismatch')
-  const source=await call('orchestrator_capabilities',{})
-  const providerInstanceId=overrides.providerInstanceId??source.inheritedProviderInstanceId
-  const model=overrides.model??source.inheritedModel
-  if(!providerInstanceId||!model) throw Error('no_compatible_target')
-  const candidates=await Promise.all(rows.filter(r=>r.machine&&(!environmentId||
-    r.environmentId===environmentId)).map(async r=>{
-    const id=r.environmentId, option=config[id]
-    if(!option?.projectId||r.access==='read-only') return r
-    const target=r.local?{}:{environmentId:id}
-    try {
-      const cap=await call('orchestrator_capabilities',{...target,search:model})
-      if(!cap.providers.some(p=>p.providerInstanceId===providerInstanceId&&p.canRunChildTask&&
-        (!overrides.driverKind||p.driverKind===overrides.driverKind)&&p.models.some(m=>m.id===model))) return r
-      if(!r.local) {
-        let cursor
-        do {
-          const page=await call('t3_project_list',{...target,cursor})
-          if(page.projects.some(p=>p.id===option.projectId&&!p.deletedAt&&!p.archivedAt)) break
-          cursor=page.nextCursor
-          if(cursor==null) return r
-        } while(true)
-      }
-      return {...r,weight:option.weight,alwaysOn:option.alwaysOn,projectId:option.projectId,compatible:true}
-    } catch {return r}
-  }))
-  const best=select(candidates)
+  const inventory={source:'bridge',devices:Object.entries(config).map(([id,d])=>
+    ({environmentId:id,projectId:d.projectId}))}
+  const ctx=await collectFromHost(call,inventory,overrides,{environmentId})
+  if(!ctx.sourceBound) throw Error('source_project_mismatch')
+  const candidates=ctx.rows.map(r=>{
+    const {weight,alwaysOn}=config[r.environmentId]??{}
+    return {...r,weight,alwaysOn}
+  })
+  const best=select(candidates,Date.now(),environmentId)
   if(!best) throw Error('no_compatible_target')
   const {environmentId:id,projectId,score}=best
-  const target=makeTarget(best.local,id,projectId,overrides)
-  const decision={environmentId:id,projectId,score,target}
+  const target=makeTarget(id===ctx.environmentId,id,projectId,overrides)
+  const decision={environmentId:id,projectId,score,target,expiresAt:best.sampledAt+15000}
   if(dryRun) return {status:'preview',...decision}
-  if(!clientRequestId) throw Error('request_id_required')
+  if(!clientRequestId?.trim()) throw Error('request_id_required')
   const result=await call('delegate_task',{title,task,mode:'async',isolation:'shared',clientRequestId,target})
-  if(!result.taskId||['failed','cancelled'].includes(result.status)) throw Error('dispatch_unconfirmed')
+  if(!result?.taskId||['failed','cancelled','canceled','rejected'].includes(result.status)) throw Error('dispatch_unconfirmed')
   return {...decision,taskId:result.taskId,link:result.link,status:result.status}
 }
 

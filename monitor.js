@@ -1,14 +1,19 @@
 ﻿import os from 'node:os'
 import {join} from 'node:path'
-import {DatabaseSync} from 'node:sqlite'
+import {statfsSync} from 'node:fs'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 const run=promisify(execFile)
 
-export function tokens(dir=process.env.TOKEN_MONITOR_DIR || join(
-  process.env.APPDATA || join(os.homedir(),process.platform==='darwin'?'Library/Application Support':'.config'),'Token Monitor')) {
+export function monitorDir(env=process.env,platform=process.platform,home=os.homedir()) {
+  const parent=platform==='win32'?env.APPDATA||join(home,'AppData','Roaming'):
+    platform==='darwin'?join(home,'Library','Application Support'):env.XDG_CONFIG_HOME||join(home,'.config')
+  return env.TOKEN_MONITOR_DIR||join(parent,'Token Monitor')
+}
+export function tokens(dir=monitorDir()) {
   const result={}
   function read(file,query) {
+    const {DatabaseSync}=process.getBuiltinModule('node:sqlite')
     const db=new DatabaseSync(join(dir,file+'.sqlite'),{readOnly:true})
     try {return db.prepare(query).all()} finally {db.close()}
   }
@@ -33,28 +38,37 @@ export function tokens(dir=process.env.TOKEN_MONITOR_DIR || join(
   return result
 }
 
-export async function snapshot(limit=5) {
+export async function snapshot(limit=5,runCommand=run) {
+  if(!Number.isInteger(limit)||limit<1||limit>30) throw Error('invalid_limit')
   const cpu=()=>os.cpus().map(x=>x.times).reduce(([idle,total],x)=>
     [idle+x.idle,total+Object.values(x).reduce((a,b)=>a+b,0)],[0,0])
   const [i,t]=cpu()
   const windows=process.platform==='win32'
   const cmd=windows?['powershell.exe',['-NoProfile','-NonInteractive','-Command',
     '$p=Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First '+limit+
-    ' -Property Id,ProcessName,WorkingSet64; $o=Get-CimInstance Win32_OperatingSystem; [pscustomobject]@{p=$p;free=$o.FreePhysicalMemory*1024} | ConvertTo-Json -Compress']]:
+    ' -Property Id,ProcessName,WorkingSet64; $o=Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue; [pscustomobject]@{p=$p;free=if($o){$o.FreePhysicalMemory*1024}} | ConvertTo-Json -Compress']]:
     ['ps',['-axo','pid=,rss=,comm=']]
-  const [{stdout}]=await Promise.all([run(...cmd,{windowsHide:true,timeout:10000,maxBuffer:4194304}),
+  const [output]=await Promise.all([runCommand(...cmd,{windowsHide:true,timeout:10000,maxBuffer:4194304}).catch(()=>null),
     new Promise(r=>setTimeout(r,300))])
   const [j,u]=cpu()
-  const info=windows?JSON.parse(stdout):null
-  const processes=windows?[info.p].flat().map(p=>({pid:p.Id,name:p.ProcessName,rss:p.WorkingSet64})):
-    stdout.trim().split('\n').map(line=>{
-      const [,pid,rss,path]=line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)||[]
-      return {pid:+pid,rss:rss*1024,name:path?.split('/').pop()}
-    }).filter(p=>p.pid).sort((a,b)=>b.rss-a.rss).slice(0,limit)
-  const disk=process.getBuiltinModule('fs').statfsSync(os.homedir())
+  let processes,info,diskFreeGb=null
+  try {
+    const {stdout}=output
+    info=windows?JSON.parse(stdout):null
+    const rows=windows?[info.p].flat().map(p=>({pid:p.Id,name:p.ProcessName,rss:p.WorkingSet64})):
+      stdout.trim().split('\n').map(line=>{
+        const [,pid,rss,path]=line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)||[]
+        return {pid:+pid,rss:rss*1024,name:path?.split('/').pop()}
+      })
+    processes=rows.filter(p=>p.pid&&p.name&&Number.isFinite(p.rss)).sort((a,b)=>b.rss-a.rss).slice(0,limit)
+  } catch {}
+  try {
+    const disk=statfsSync(os.homedir())
+    diskFreeGb=disk.bavail*disk.bsize/1e9
+  } catch {}
   return {sampledAt:Date.now(),platform:process.platform,cpuCount:os.cpus().length,
     cpuUsedPercent:u>t?Math.round(100*(1-(j-i)/(u-t))):null,
     memoryAvailableGb:(info?.free??os.freemem())/1e9,memoryTotalGb:os.totalmem()/1e9,
-    diskFreeGb:disk.bavail*disk.bsize/1e9,processes}
+    diskFreeGb,...processes?.length?{processes}:{processError:'processes_unavailable'}}
 }
 

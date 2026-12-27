@@ -1,46 +1,153 @@
-async function collectContext(tools,overrides={}) {
+// Self-contained for the T3 tools sandbox. The local bridge uses this same collector.
+async function collectContext(tools,overrides={},filter={}) {
   async function get(name,params={}) {
-    const r=await tools[name](params)
-    if(r.isError) throw Error(name+' failed')
+    const key=(name==='devices'?'mcp__more_t3_code__':'mcp__t3_code__')+name
+    const r=await tools[key](params)
+    if(r.isError) throw Error(name+'_failed')
     return r.structuredContent??JSON.parse(r.content[0].text)
   }
-  const [{environmentId,links},{projectId},inventory,source]=await Promise.all([
-    get('mcp__t3_code__t3_environment_links'),
-    get('mcp__t3_code__t3_thread_list',{limit:1}),
-    get('mcp__more_t3_code__devices'),
-    get('mcp__t3_code__orchestrator_capabilities').catch(()=>({}))
+  const inventory=await get('devices').catch(()=>({source:'unavailable',devices:[]}))
+  return collectFromHost(get,inventory,overrides,filter)
+}
+
+function writable(access) {
+  return ['approval-required','auto-accept-edits','auto','full-access'].includes(access)
+}
+function linkedStatus(link,now=Date.now()) {
+  if(link?.expiresAt!=null&&!(Date.parse(link.expiresAt)>now)) return 'expired'
+  return link?.status??'unlinked'
+}
+
+function supports(cap,source,overrides,providerId,modelId) {
+  const providers=cap.providers.filter(p=>p.providerInstanceId===providerId)
+  if(providers.length!==1) return false
+  const [p]=providers
+  const driver=overrides.driverKind??source.providers?.find(x=>x.providerInstanceId===providerId)?.driverKind
+  if(p.canRunChildTask!==true||driver&&driver!==p.driverKind||cap.features?.appOwnedSubagents===false) return false
+  if(source.inheritedProviderInstanceId&&source.inheritedProviderInstanceId!==providerId&&
+    p.canRunCrossProviderChildTask===false) return false
+  const models=p.models.filter(m=>m.id===modelId)
+  if(models.length!==1) return false
+  const options=overrides.options===undefined?source.inheritedOptions??[]:
+    Object.entries(overrides.options).map(([id,value])=>({id,value}))
+  return options.every(({id,value})=>models[0].options?.some(o=>
+    o.id===id&&Array.isArray(o.values)&&o.values.includes(value)))
+}
+
+function repositoryIdentity(project) {
+  const repo=project?.repositoryIdentity
+  if(!repo) return null
+  const key=repo.canonicalKey,origin=repo.origin==null?key:repo.origin.canonicalKey
+  if(![key,origin].every(k=>typeof k==='string'&&k.trim()===k&&k.length)) return null
+  // Two forks can share an upstream but have different origins.
+  return JSON.stringify([key,origin])
+}
+
+async function activeProjects(call,target) {
+  const projects=[],seen=new Set()
+  let cursor
+  do {
+    if(seen.has(cursor)) throw Error('invalid_cursor')
+    seen.add(cursor)
+    const page=await call('t3_project_list',{...target,limit:100,...cursor==null?{}:{cursor}})
+    for(const p of page.projects) {
+      if(typeof p.id==='string'&&p.id.trim()&&!p.deletedAt&&!p.archivedAt) projects.push(p)
+    }
+    cursor=page.nextCursor
+  } while(cursor!=null)
+  return projects
+}
+
+function metrics(machine) {
+  if(!machine) return
+  const {cpuCount,cpuUsedPercent,memoryAvailableGb,memoryTotalGb,diskFreeGb,pressure}=machine
+  if(![cpuCount,memoryAvailableGb,memoryTotalGb].every(Number.isFinite)) return
+  const out={cpuCount,cpuUsedPercent:Number.isFinite(cpuUsedPercent)?cpuUsedPercent:null,
+    memoryAvailableGb,memoryTotalGb,diskFreeGb:Number.isFinite(diskFreeGb)?diskFreeGb:null}
+  if(pressure) {
+    const {cpu,memory,disk,io}=pressure
+    if([cpu,memory,disk,io].every(v=>['none','elevated','severe'].includes(v)))
+      out.pressure={cpu,memory,disk,io}
+  }
+  return out
+}
+
+async function collectFromHost(call,inventory,overrides={},filter={}) {
+  const only=filter.environmentId
+  if(only!==undefined&&(typeof only!=='string'||!only.trim())) throw Error('invalid_environment')
+  const [{environmentId,links},thread,source]=await Promise.all([
+    call('t3_environment_links',{}),
+    call('t3_thread_list',{limit:1}).catch(()=>({})),
+    call('orchestrator_capabilities',{}).catch(()=>({}))
   ])
-  const providerInstanceId=overrides.providerInstanceId??source.inheritedProviderInstanceId
-  const model=overrides.model??source.inheritedModel
-  const candidates=await Promise.all(inventory.devices.map(async d=>{
-    const id=d.environmentId,local=id===environmentId
-    const link=links.find(l=>l.environmentId===id)
-    if(!d.projectId||(!local&&link?.status!=='reachable')) return null
-    const target=local?{}:{environmentId:id}
-    let compatible=false
+  if(!environmentId||!Array.isArray(links)) throw Error('environment_unbound')
+  const devices=new Map(inventory.devices.map(d=>[d.environmentId,d]))
+  const linked=new Map(links.map(l=>[l.environmentId,l]))
+  if(linked.size!==links.length||linked.has(environmentId)||devices.size!==inventory.devices.length)
+    throw Error('duplicate_environment')
+  const current=devices.get(environmentId)
+  const bound=!!(thread.currentThreadId&&thread.projectId&&
+    (inventory.source==='bridge'||current?.local)&&
+    (!current?.projectId||current.projectId===thread.projectId))
+  const providerId=overrides.providerInstanceId??source.inheritedProviderInstanceId
+  const modelId=overrides.model??source.inheritedModel
+  // A project id is scoped to one environment. Never infer a remote mapping from
+  // a title, path, ordinal, or a coincidentally identical id.
+  let sourceKey
+  async function repositoryKey() {
+    sourceKey??=activeProjects(call,{}).then(projects=>{
+      const matches=projects.filter(p=>p.id===thread.projectId)
+      return matches.length===1?repositoryIdentity(matches[0]):null
+    })
+    return sourceKey
+  }
+  async function matchProject(id,d) {
+    if(id===environmentId) return {projectId:thread.projectId,projectMatch:'current'}
+    const pinned=!!(current?.projectId&&d?.projectId)
+    const key=pinned?null:await repositoryKey()
+    if(!pinned&&!key) return {reason:'project_unmapped'}
+    const projects=await activeProjects(call,{environmentId:id})
+    const matches=projects.filter(p=>pinned?p.id===d.projectId:repositoryIdentity(p)===key)
+    if(matches.length>1) return {reason:'project_ambiguous'}
+    if(!matches.length||d?.projectId&&matches[0].id!==d.projectId) return {reason:'project_mismatch'}
+    return {projectId:matches[0].id,projectMatch:pinned?'configured':'repository'}
+  }
+  const ids=only?[only]:[...new Set([environmentId,...linked.keys(),...devices.keys()])]
+  const candidates=await Promise.all(ids.map(async id=>{
+    const local=id===environmentId,d=devices.get(id),link=linked.get(id)
+    const status=local?'reachable':linkedStatus(link)
+    const row={environmentId:id,status,compatible:false}
+    if(status!=='reachable') return {...row,reason:'link_unavailable'}
+    if(!bound) return {...row,reason:'source_project_mismatch'}
+    if(!local) {
+      if(!writable(link.access)) return {...row,reason:'access_denied'}
+      if(inventory.source!=='bridge'&&(inventory.source!=='t3_cli'||
+        d?.status!=='reachable'||!writable(d.access))) return {...row,reason:'link_unverified'}
+    }
+    if(!providerId||!modelId) return {...row,reason:'session_unavailable'}
     try {
-      const cap=await get('mcp__t3_code__orchestrator_capabilities',{...target,search:model})
-      compatible=!!providerInstanceId&&!!model&&cap.providers.some(p=>p.providerInstanceId===providerInstanceId&&p.canRunChildTask&&
-        (!overrides.driverKind||p.driverKind===overrides.driverKind)&&p.models.some(m=>m.id===model))
-      if(local) compatible=compatible&&projectId===d.projectId
-      else {
-        let cursor,found=false
-        do {
-          const page=await get('mcp__t3_code__t3_project_list',{environmentId:id,limit:100,...cursor==null?{}:{cursor}})
-          found=page.projects.some(p=>p.id===d.projectId&&!p.deletedAt&&!p.archivedAt)
-          cursor=page.nextCursor
-        } while(!found&&cursor!=null)
-        compatible=compatible&&found&&link.access!=='read-only'
-      }
-    } catch {compatible=false}
-    return {environmentId:id,projectId:d.projectId,compatible}
+      const cap=await call('orchestrator_capabilities',{...local?{}:{environmentId:id},search:modelId})
+      if(!supports(cap,source,overrides,providerId,modelId)) return {...row,reason:'incompatible_provider'}
+    } catch {return {...row,reason:'capability_unavailable'}}
+    try {
+      const match=await matchProject(id,d)
+      return {...row,...match,compatible:!!match.projectId}
+    } catch {return {...row,reason:'project_unavailable'}}
   }))
-  const rows=await Promise.all(candidates.filter(Boolean).map(async item=>{
+  // Read metrics last. Ineligible devices may still have useful read-only data.
+  const rows=await Promise.all(candidates.map(async row=>{
+    if(row.status!=='reachable') return row
     const sampledAt=Date.now()
     try {
-      const {machine}=await get('mcp__t3_code__t3_environment_read',{environmentId:item.environmentId})
-      return machine?{...item,sampledAt,machine}:null
-    } catch {return null}
+      const d=await call('t3_environment_read',{environmentId:row.environmentId})
+      const machine=metrics(d.machine)
+      if(machine&&(!d.environmentId||d.environmentId===row.environmentId))
+        return {...row,sampledAt,machine}
+    } catch {}
+    return {...row,compatible:false,reason:'snapshot_unavailable'}
   }))
-  return {environmentId,projectId,...Object.keys(overrides).length?{overrides}:{},rows:rows.filter(Boolean)}
+  return {environmentId,projectId:thread.projectId??undefined,sourceBound:bound,
+    ...only?{requestedEnvironmentId:only}:{},...Object.keys(overrides).length?{overrides}:{},rows}
 }
+
+if(typeof module!=='undefined') module.exports={collectContext,collectFromHost,writable,linkedStatus}

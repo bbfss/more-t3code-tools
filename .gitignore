@@ -1,6 +1,13 @@
 node_modules/
 devices*.json
 .env*
+*.log
+*.sqlite*
 *.dpapi
+*.pem
+*.key
 *.tgz
-.DS_Store
+*.zip
+dist/
+.npmrc
+.more-t3-code/

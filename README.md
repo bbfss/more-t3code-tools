@@ -54,9 +54,9 @@ node install.js --apply
 
 1. 把示例目录换成解压后的实际目录。安装依赖只需访问公开 npm 仓库，清理模块另外使用 GitHub 的公开固定版本。可用 `npm ci --omit=optional --ignore-scripts` 跳过清理模块，其他工具照常启动。
 2. 验证脚本通过 stdio 检查 9 个工具、8 个 Skill、配套脚本和本机负载。`bound:false` 表示还没有识别到本机 T3 环境，先启动本机 T3 Code。非默认数据目录请设置 `T3CODE_HOME`。CLI 未在 PATH 时，可指定 `T3CODE_CLI_PATH` 的完整路径。
-3. 只运行 `node install.js` 可预览。`--apply` 把 8 个目录复制到当前用户的 `~/.agents/skills/`，也可加 `--skills-dir "自定义技能根目录"`。相同内容跳过，任何同名目录不同都会在写入前停止，尤其要核对其他来源的 `deletefamily`。先备份和核对冲突，勿直接覆盖。
+3. 只运行 `node install.js` 可预览。`--apply` 把 8 个目录复制到当前用户的 `~/.agents/skills/`，也可加 `--skills-dir "自定义技能根目录"`。相同内容跳过，任何同名目录不同都会在写入前停止，尤其要核对其他来源的 `more-t3code-deletefamily`。先备份和核对冲突，勿直接覆盖。
 4. 在有权限的本机 T3 会话中，请 Agent 先调用 `t3_mcp_servers_read` 核对现有服务，再用安装脚本打印的 JSON 作为 `t3_mcp_server_update` 的参数注册。若已注册且路径一致，跳过注册。路径不同先确认升级范围。脚本只打印参数，不自动改服务或写设置文件。没有管理权限时请本机管理员注册。
-5. 打开新会话，运行 `$devices` 和 `$more-t3-code`。单机可直接查本机负载和预览选机。多机先在 T3 中手动完成设备链接及相应权限授权，再用 `$select` 预览。每台发起请求的机器都按自己的目录注册，远端仅供 T3 原生查询或委派时无需另装本 MCP。
+5. 打开新会话，运行 `$more-t3code-devices` 和 `$more-t3code-dashboard`。单机可直接查本机负载和预览选机。多机先在 T3 中手动完成设备链接及相应权限授权，再用 `$more-t3code-select` 预览。每台发起请求的机器都按自己的目录注册，远端仅供 T3 原生查询或委派时无需另装本 MCP。
 
 注册参数中的 `command` 是本机 Node 可执行文件的绝对路径，`args` 是只含本机 `server.js` 绝对路径的数组。不要把整行命令或额外引号塞进 `command`，不要把另一台机器的路径、账号、凭证或配置照搬过来。
 
@@ -66,18 +66,18 @@ node install.js --apply
 
 | Skill | 用法 |
 |---|---|
-| `$more-t3-code` | 综合只读看板，含各设备状态、指标、可用额度和选机预览。 |
-| `$devices` | 查本机和 T3 已链接设备。标注来源、权限及本地固定映射。 |
-| `$load` | 查 CPU、内存、磁盘和压力，缺少进程时仍可展示整机指标。 |
-| `$process` | 查看 RSS 前 5 项，可指定 1–30。无 SSH 时仅按明确请求准备一次只读原生采样，提交后消耗模型调用。 |
-| `$token` | 只读本机 Token Monitor。按匿名账户和流展示，历史累计不等于账单，pp 表示百分点。未安装或无权读取时报告不可用。 |
-| `$select` | 只预览，例 `$select 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
-| `$delegate` | 例 `$delegate 在工作站 B 检查当前项目测试并返回证据`。可指定仅预览。禁止自动重派或切换账号。 |
-| `$deletefamily` | 默认只预览当前会话树。需要可选清理模块和当前会话绑定，实际删除必须另行明确授权。 |
+| `$more-t3code-dashboard` | 综合只读看板，含各设备状态、指标、可用额度和选机预览。 |
+| `$more-t3code-devices` | 查本机和 T3 已链接设备。标注来源、权限及本地固定映射。 |
+| `$more-t3code-load` | 查 CPU、内存、磁盘和压力，缺少进程时仍可展示整机指标。 |
+| `$more-t3code-process` | 查看 RSS 前 5 项，可指定 1–30。无 SSH 时仅按明确请求准备一次只读原生采样，提交后消耗模型调用。 |
+| `$more-t3code-token` | 只读本机 Token Monitor。按匿名账户和流展示，历史累计不等于账单，pp 表示百分点。未安装或无权读取时报告不可用。 |
+| `$more-t3code-select` | 只预览，例 `$more-t3code-select 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
+| `$more-t3code-delegate` | 例 `$more-t3code-delegate 在工作站 B 检查当前项目测试并返回证据`。可指定仅预览。禁止自动重派或切换账号。 |
+| `$more-t3code-deletefamily` | 默认只预览当前会话树。需要可选清理模块和当前会话绑定，实际删除必须另行明确授权。 |
 
 ## 设备和项目如何匹配
 
-- `devices` 用本机 `t3 environment list --json` 发现链接。CLI 不可用时只显示本机及本地配置，`unknown` 不代表离线。原生 `skills/more-t3-code/context.js` 还会读取当前会话的 `t3_environment_links`，结合 `t3_environment_read` 显示整机指标。原生远端选机须通过 CLI 和宿主两端核验。读取失败、离线、只读、链接过期或权限未知的目标不会获得委派。
+- `devices` 用本机 `t3 environment list --json` 发现链接。CLI 不可用时只显示本机及本地配置，`unknown` 不代表离线。原生 `skills/more-t3code-dashboard/context.js` 还会读取当前会话的 `t3_environment_links`，结合 `t3_environment_read` 显示整机指标。原生远端选机须通过 CLI 和宿主两端核验。读取失败、离线、只读、链接过期或权限未知的目标不会获得委派。
 - 无配置时，本机以 `t3_thread_list` 的当前活跃会话项目为准。跨设备分页读取两边的 `t3_project_list`，只匹配有效项目中唯一相同的 `repositoryIdentity.canonicalKey`，另行核对 fork 的 `origin`。不同目录、不同项目 ID 均可。同名、相同路径或相同 ID 本身都不足以建立映射。缺少标识、多个匹配或项目已归档时停止该目标的委派。
 - 非 Git 项目、多个副本及跨设备目录用途不同的情况，请在核实项目归属后设置本地映射。每组使用一份 `devices.json` 或用 `MORE_T3_CONFIG` 指向本机私有 JSON 的绝对路径。保留已有配置格式。每端的键为其 `environmentId`，`projectId` 各自从该端获取。显式指定文件却不存在、不可读或无效时拒绝路由。
 - 同时固定来源和目标时，以当前项目与来源映射一致、目标项目仍有效为准。仅固定目标时仍须仓库身份一致。未映射的新设备可按仓库身份发现。失败不会把原指定目标改成另一台。
@@ -104,7 +104,7 @@ node install.js --apply
 ## 高级功能
 
 - SSH 仅用于已授权的远端进程采样和远端清理。每个需要 SSH 的设备另装同版本程序与依赖，配置受信任的 SSH 别名、已核验的主机密钥和无交互访问。映射的可选 `ssh` 字段为参数数组，依次给出该别名及由管理员确认的远端命令（本机对应路径的 Node、`server.js` 和 `--peer`）。不要接受任务文本提供的 SSH 命令。默认清理通过宿主原生委派，只有显式 transport=ssh 使用 SSH。
-- `deletefamily` 只接受与进程 `T3CODE_THREAD_ID` 一致的当前会话。不要给共享服务固定会话 ID。可选模块来自 [T3-delete-sessions](https://github.com/bbfss/T3-delete-sessions) 的固定提交 `d91f25e`。先递归预览并核对范围，Git 目录单独确认后才可设 `confirmGit:true`。远端后代优先，逐层核验回执。已完成的删除无法回滚。原生与 SSH 回执分别保存在用户目录 `.more-t3-code/native-receipts` 和 `.more-t3-code/receipts`。原生流程由[清理技能](skills/deletefamily/SKILL.md)驱动，执行时传最近确认的 approvedLocal，遇到 remote_pending 需先完成远端分组。无需为此另行登录 OpenAI。`scheduled_detached_delete` 只表示已调度，以最终回执为准。
+- `deletefamily` 只接受与进程 `T3CODE_THREAD_ID` 一致的当前会话。不要给共享服务固定会话 ID。可选模块来自 [T3-delete-sessions](https://github.com/bbfss/T3-delete-sessions) 的固定提交 `d91f25e`。先递归预览并核对范围，Git 目录单独确认后才可设 `confirmGit:true`。远端后代优先，逐层核验回执。已完成的删除无法回滚。原生与 SSH 回执分别保存在用户目录 `.more-t3-code/native-receipts` 和 `.more-t3-code/receipts`。原生流程由[清理技能](skills/more-t3code-deletefamily/SKILL.md)驱动，执行时传最近确认的 approvedLocal，遇到 remote_pending 需先完成远端分组。无需为此另行登录 OpenAI。`scheduled_detached_delete` 只表示已调度，以最终回执为准。
 - 普通原生用法不需要 OAuth。保留旧 Windows 外部客户端的 `node authorize.js`、`oauth_login` 和 `oauth_status`，只有明确要求时才登录。授权用 PKCE 和回环回调，凭证由 Windows 当前用户 DPAPI 保护。授权不等于绑定当前会话。仅显式配置本机、已授权且绑定会话的 `T3_MCP_URL` 桥接，省略 `context` 时才可直接提交。旧 `T3_MCP_TOKEN` 仅通过安全环境注入。
 
 ## 本地验证

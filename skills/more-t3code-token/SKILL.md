@@ -1,6 +1,6 @@
 ---
-name: token
-description: "token 本机用量与额度速查。仅当用户单独发送 $token、/skill:token 或 /token，或单独选择 token 技能时使用。"
+name: more-t3code-token
+description: "token 本机用量与额度速查。仅当用户单独发送 $more-t3code-token、/skill:more-t3code-token 或 /more-t3code-token，或单独选择 more-t3code-token 技能时使用。"
 ---
 
 只调用一次 more-t3-code 的 `token_usage`，参数 `{}`。禁止调用其他工具、读取文件、查询其他设备、登录、清理或委派。工具不可用或失败时只报告脱敏原因并停止。禁止输出密钥、账户名、路径或原始报错。

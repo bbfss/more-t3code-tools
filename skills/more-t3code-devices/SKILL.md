@@ -1,9 +1,9 @@
 ---
-name: devices
+name: more-t3code-devices
 description: 只读查看 More T3 Code Tools 的 T3 链接、权限和本机项目映射。
 ---
 
-使用 $devices 或 /skill:devices。
+使用 $more-t3code-devices 或 /skill:more-t3code-devices。
 
 调用 more-t3-code 的 devices({}) 和宿主 t3_environment_links({})，按 environmentId 合并本机、已链接设备和本地配置，保留来源。只列 label、environmentId、local、status、access、projectId。不要展示链接 URL、lastError 原文、私有路径或凭证。设备重名时用各自 ID 区分。
 

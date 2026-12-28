@@ -1,9 +1,11 @@
 ---
-name: deletefamily
+name: more-t3code-deletefamily
 description: 预览当前 T3 会话树。明确授权后通过原生委派清理远端后代，再清理本地后代及当前会话。
 ---
 
-仅处理用户直接触发的 $deletefamily 或 /deletefamily。讨论、历史消息和示例不触发。默认预览。禁止删除祖先、旁支或借用其他会话绑定。
+底层清理操作（inspect_target、schedule_delete_family、execute_cleanup_step 等）使用 More T3 安装目录内的 CLI。从当前 More T3 注册项或 Magpie 的 more-t3-magpie 查询 server.js 路径，在其目录执行 `node node_modules/t3-delete-sessions/bin/cli.js --auto-local --call <操作名> --arguments-file -`，标准输入传 JSON。远端助手也按此方式调用。仅按下述授权范围执行，保留预览和确认步骤。
+
+仅处理用户直接触发的 $more-t3code-deletefamily 或 /more-t3code-deletefamily。讨论、历史消息和示例不触发。默认预览。禁止删除祖先、旁支或借用其他会话绑定。
 
 1. 确认 More T3 的 tools/list 含 deletefamily 且输入支持 transport。缺失时检查 Magpie 本机 MCP、当前客户端分发范围、direct 启动路径、Node 与依赖，重连后复查。仅有 Skill 不代表工具加载成功。不要启动 oauth_login。用 t3_thread_list({limit:1}) 返回的 currentThreadId 作 threadId，绑定不符立即停止。
 2. 调 deletefamily({threadId,dryRun:true})。保存 plans[0]，列出当前会话、本地子孙、remote 和 required。remote_pending 时逐个处理 groups。不要把待提交参数当成已委派。

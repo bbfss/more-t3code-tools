@@ -1,6 +1,6 @@
 import {cached} from './oauth.js'
 import pkg from './package.json' with {type:'json'}
-import {collectFromHost,writable} from './skills/more-t3-code/context.js'
+import {collectFromHost,writable} from './skills/more-t3code-dashboard/context.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 

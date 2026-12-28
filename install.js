@@ -4,12 +4,12 @@ import {join,resolve} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 
 export const root=fileURLToPath(new URL('./',import.meta.url))
-export const skills=['more-t3-code','devices','load','process','token','select','delegate','deletefamily']
+export const skills=['more-t3code-dashboard','more-t3code-devices','more-t3code-load','more-t3code-process','more-t3code-token','more-t3code-select','more-t3code-delegate','more-t3code-deletefamily']
 export const registration={name:'more-t3-code',server:{
   command:process.execPath,args:[join(root,'server.js')],enabled:true
 }}
 const bundled=join(root,'skills')
-const files=name=>name==='more-t3-code'?['SKILL.md','context.js','package.json']:['SKILL.md']
+const files=name=>name==='more-t3code-dashboard'?['SKILL.md','context.js','package.json']:['SKILL.md']
 const stat=path=>lstatSync(path,{throwIfNoEntry:false})
 
 export function checkBundle() {

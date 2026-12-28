@@ -159,7 +159,7 @@ test('process probe is scoped, bounded, and cannot dispatch itself',()=>{
 
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-const collect=runInNewContext(readFileSync('skills/more-t3-code/context.js','utf8')+'\ncollectContext')
+const collect=runInNewContext(readFileSync('skills/more-t3code-dashboard/context.js','utf8')+'\ncollectContext')
 function host(provider,model,source={inheritedProviderInstanceId:'parent',inheritedModel:'alpha'}) {
   return async (name,params={})=>{
     switch(name) {

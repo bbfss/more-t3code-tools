@@ -1,13 +1,13 @@
 ---
-name: delegate
+name: more-t3code-delegate
 description: 在 T3 自动选机并异步委派后接的自然语言任务，支持指定设备或仅预览。
 ---
 
-使用 $delegate 或 /skill:delegate。
+使用 $more-t3code-delegate 或 /skill:more-t3code-delegate。
 
-直接将入口后的自然语言作为任务，例如 $delegate 检查当前项目的测试失败原因，只读并返回证据。忽略自动附加的技能文本。没有任务先询问要委派什么。写成子任务可独立理解的 task，保留范围、输入位置、限制和验收条件，禁止包含凭证。
+直接将入口后的自然语言作为任务，例如 $more-t3code-delegate 检查当前项目的测试失败原因，只读并返回证据。忽略自动附加的技能文本。没有任务先询问要委派什么。写成子任务可独立理解的 task，保留范围、输入位置、限制和验收条件，禁止包含凭证。
 
-读取 [context.js](../more-t3-code/context.js)，在 T3 工具环境执行 collectContext(tools)。指定设备时，先用 devices 和无参数 t3_environment_links 核对唯一 environmentId，再用 collectContext(tools, overrides, {environmentId})，未指定设置时 overrides 传 {}。不按设备名称猜测，目标不可用时不改派。若宿主不能运行 JavaScript，按同一逻辑调用原生工具。
+读取 [context.js](../more-t3code-dashboard/context.js)，在 T3 工具环境执行 collectContext(tools)。指定设备时，先用 devices 和无参数 t3_environment_links 核对唯一 environmentId，再用 collectContext(tools, overrides, {environmentId})，未指定设置时 overrides 传 {}。不按设备名称猜测，目标不可用时不改派。若宿主不能运行 JavaScript，按同一逻辑调用原生工具。
 
 只把当前会话的活跃项目作为来源。固定映射须核实本机和目标各自的项目 ID。无成对映射时，分页读取两端 t3_project_list，只接受未归档、未删除且唯一匹配仓库 canonicalKey 和 origin 的项目。不要按名称、路径或相同 ID 猜测。先核验当前会话和每台设备的 orchestrator_capabilities，再并行采集 t3_environment_read。上下文不含仓库 URL、账号、命令行或凭证。采样超过 15 秒或超前 5 秒时重新采样，不改时间戳。
 

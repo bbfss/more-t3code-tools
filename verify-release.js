@@ -2,7 +2,7 @@
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict'
 import {checkBundle,registration,skills} from './install.js'
-import helper from './skills/more-t3-code/context.js'
+import helper from './skills/more-t3code-dashboard/context.js'
 import pkg from './package.json' with {type:'json'}
 
 const expected=['auto_delegate','deletefamily','device_load','devices','oauth_login','oauth_status',

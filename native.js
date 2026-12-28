@@ -3,7 +3,7 @@ import {join} from 'node:path'
 import {existsSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {makeTarget,select} from './route.js'
-import {linkedStatus,writable} from './skills/more-t3-code/context.js'
+import {linkedStatus,writable} from './skills/more-t3code-dashboard/context.js'
 
 function listLinks() {
   const options={timeout:12000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}

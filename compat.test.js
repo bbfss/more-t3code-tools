@@ -11,7 +11,7 @@ import {discoverDevices,prepare,mergeLoad,loadIds,prepareProcessProbe} from './n
 import {select,route} from './route.js'
 import {monitorDir,snapshot,tokens} from './monitor.js'
 import {root,installSkills,registration,skills} from './install.js'
-import {collectContext} from './skills/more-t3-code/context.js'
+import {collectContext} from './skills/more-t3code-dashboard/context.js'
 
 const ids=['desk','mini','server','lab-a','lab-b']
 const key='example.test/team/tool'
@@ -296,7 +296,7 @@ test('install in paths with spaces, repeat safely, and load the standalone skill
   assert.equal(installSkills(dir,{apply:true}).add.length,8)
   assert.deepEqual(installSkills(dir,{apply:true}).unchanged,skills)
   assert.equal(readdirSync(dir).length,8)
-  const helper=readFileSync(join(dir,'more-t3-code','context.js'),'utf8')
+  const helper=readFileSync(join(dir,'more-t3code-dashboard','context.js'),'utf8')
   const load=runInNewContext(helper+'\ncollectContext')
   const sample=await load(fixture().tools)
   assert.equal(sample.rows.filter(r=>r.compatible).length,5)
@@ -309,11 +309,11 @@ test('install in paths with spaces, repeat safely, and load the standalone skill
 })
 
 test('a single same-name skill conflict prevents every write, including on an upgrade',t=>{
-  const dir=scratch(t),file=join(dir,'deletefamily','SKILL.md')
-  mkdirSync(join(dir,'deletefamily'))
+  const dir=scratch(t),file=join(dir,'more-t3code-deletefamily','SKILL.md')
+  mkdirSync(join(dir,'more-t3code-deletefamily'))
   writeFileSync(file,'another package')
-  assert.deepEqual(installSkills(dir,{apply:true}).conflicts,['deletefamily'])
-  assert.deepEqual(readdirSync(dir),['deletefamily'])
+  assert.deepEqual(installSkills(dir,{apply:true}).conflicts,['more-t3code-deletefamily'])
+  assert.deepEqual(readdirSync(dir),['more-t3code-deletefamily'])
   assert.equal(readFileSync(file,'utf8'),'another package')
 })
 

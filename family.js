@@ -109,6 +109,8 @@ export function cleanupDispatch(environmentId,plan,candidates,attempts,now=Date.
   const {providerInstanceId,model,options}=available
   const task=[
     'More T3 deletefamily. Preview only. Do not delegate or delete.',
+    'Resolve server.js via Magpie more-t3-magpie or the More T3 registration. From its directory use',
+    'node node_modules/t3-delete-sessions/bin/cli.js --auto-local --call <tool> --arguments-file - with JSON stdin for cleanup tools.',
     'Use inspect_target and t3_thread_list to verify this machine and your worker thread.',
     'For each target preview schedule_delete_family(dry_run=true). Stop on foreign remote children.',
     'Preview execute_cleanup_step(dry_run=true, receipts=[], worker_thread_id=your ID) for each remote node.',

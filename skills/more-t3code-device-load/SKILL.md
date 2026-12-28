@@ -1,9 +1,9 @@
 ---
-name: more-t3code-load
-description: 只读查看 T3 设备 CPU、内存、磁盘和系统压力。
+name: more-t3code-device-load
+description: 查看各台设备的 CPU、内存、磁盘和系统压力。
 ---
 
-使用 $more-t3code-load 或 /skill:more-t3code-load。
+使用 $more-t3code-device-load 或 /skill:more-t3code-device-load。
 
 读取 [context.js](../more-t3code-dashboard/context.js)，在 T3 工具环境执行 collectContext(tools)。指定设备时，先用 devices 和无参数 t3_environment_links 核对唯一 environmentId，再用 collectContext(tools, overrides, {environmentId})，未指定设置时 overrides 传 {}。不按设备名称猜测，目标不可用时不改派。若宿主不能运行 JavaScript，按同一逻辑调用原生工具。
 

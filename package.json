@@ -36,12 +36,12 @@
     "compat.test.js",
     "skills/more-t3code-dashboard/SKILL.md",
     "skills/more-t3code-devices/SKILL.md",
-    "skills/more-t3code-load/SKILL.md",
-    "skills/more-t3code-process/SKILL.md",
+    "skills/more-t3code-device-load/SKILL.md",
+    "skills/more-t3code-list-processes/SKILL.md",
     "skills/more-t3code-token/SKILL.md",
-    "skills/more-t3code-select/SKILL.md",
-    "skills/more-t3code-delegate/SKILL.md",
-    "skills/more-t3code-deletefamily/SKILL.md",
+    "skills/more-t3code-select-device/SKILL.md",
+    "skills/more-t3code-delegate-task/SKILL.md",
+    "skills/more-t3code-delete-session-family/SKILL.md",
     "skills/more-t3code-dashboard/context.js",
     "skills/more-t3code-dashboard/package.json"
   ]

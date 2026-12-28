@@ -1,9 +1,9 @@
 ---
-name: more-t3code-process
-description: 按常驻内存只读查询 T3 设备进程，仅按需为无 SSH 的远端准备一次采样。
+name: more-t3code-list-processes
+description: 按内存占用列出设备上的进程。
 ---
 
-使用 $more-t3code-process 或 /skill:more-t3code-process。
+使用 $more-t3code-list-processes 或 /skill:more-t3code-list-processes。
 
 读取 [context.js](../more-t3code-dashboard/context.js)，在 T3 工具环境执行 collectContext(tools)。指定设备时，先用 devices 和无参数 t3_environment_links 核对唯一 environmentId，再用 collectContext(tools, overrides, {environmentId})，未指定设置时 overrides 传 {}。不按设备名称猜测，目标不可用时不改派。若宿主不能运行 JavaScript，按同一逻辑调用原生工具。
 

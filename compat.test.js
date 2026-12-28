@@ -309,11 +309,11 @@ test('install in paths with spaces, repeat safely, and load the standalone skill
 })
 
 test('a single same-name skill conflict prevents every write, including on an upgrade',t=>{
-  const dir=scratch(t),file=join(dir,'more-t3code-deletefamily','SKILL.md')
-  mkdirSync(join(dir,'more-t3code-deletefamily'))
+  const dir=scratch(t),file=join(dir,'more-t3code-delete-session-family','SKILL.md')
+  mkdirSync(join(dir,'more-t3code-delete-session-family'))
   writeFileSync(file,'another package')
-  assert.deepEqual(installSkills(dir,{apply:true}).conflicts,['more-t3code-deletefamily'])
-  assert.deepEqual(readdirSync(dir),['more-t3code-deletefamily'])
+  assert.deepEqual(installSkills(dir,{apply:true}).conflicts,['more-t3code-delete-session-family'])
+  assert.deepEqual(readdirSync(dir),['more-t3code-delete-session-family'])
   assert.equal(readFileSync(file,'utf8'),'another package')
 })
 

@@ -4,7 +4,7 @@ import {join,resolve} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 
 export const root=fileURLToPath(new URL('./',import.meta.url))
-export const skills=['more-t3code-dashboard','more-t3code-devices','more-t3code-load','more-t3code-process','more-t3code-token','more-t3code-select','more-t3code-delegate','more-t3code-deletefamily']
+export const skills=['more-t3code-dashboard','more-t3code-devices','more-t3code-device-load','more-t3code-list-processes','more-t3code-token','more-t3code-select-device','more-t3code-delegate-task','more-t3code-delete-session-family']
 export const registration={name:'more-t3-code',server:{
   command:process.execPath,args:[join(root,'server.js')],enabled:true
 }}

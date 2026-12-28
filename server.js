@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {snapshot,tokens} from './monitor.js'
-import {family,localCleaner} from './family.js'
+import {family,localCleaner,nativeFamily} from './family.js'
 import {discoverDevices,prepare,mergeLoad,loadIds,prepareProcessProbe} from './native.js'
 import {route,select,withHost,hostStatus} from './route.js'
 import pkg from './package.json' with {type:'json'}
@@ -172,10 +172,21 @@ if(process.argv[2]==='--peer') {
       if(!process.env.T3_MCP_URL) throw Error('native_context_required')
       return withHost(call=>route(call,config,a))
     },false)
-  tool('deletefamily','Only on explicit request. Preview by default. Remote descendants first, then local children and detached self-delete.',
-    {dryRun:z.boolean().default(true),confirmGit:z.boolean().default(false),threadId:z.string().min(1)},async a=>{
+  const endpoint=z.object({environmentId:idSchema,threadId:idSchema})
+  const record=z.record(z.string(),z.unknown())
+  tool('deletefamily','Preview the bound family. remote_pending requires host delegation and verified receipts. SSH is optional.',
+    {dryRun:z.boolean().default(true),confirmGit:z.boolean().default(false),threadId:idSchema,
+      transport:z.enum(['native','ssh']).default('native'),approvedLocal:record.optional(),
+      remoteReceipts:z.array(record).optional(),workers:z.array(endpoint).optional(),
+      attempts:z.array(z.object({environmentId:idSchema,threadId:idSchema.optional(),
+        providerInstanceId:idSchema,status:idSchema})).optional(),
+      candidates:z.array(z.object({environmentId:idSchema,providerInstanceId:idSchema,model:idSchema,
+        options:z.record(z.string(),z.union([z.string(),z.boolean()])).optional(),sampledAt:z.number(),reachable:z.boolean(),
+        writable:z.boolean(),canRunChildTask:z.boolean(),modelSupported:z.boolean(),
+        signedIn:z.boolean(),quotaAvailable:z.boolean(),cleanupAvailable:z.boolean()})).optional()},async a=>{
       const id=await identity()
       if(!id||a.threadId!==process.env.T3CODE_THREAD_ID) throw Error('current_thread_unbound')
+      if(a.transport==='native') return nativeFamily({environmentId:id,threadId:a.threadId},a)
       return family({environmentId:id,threadId:a.threadId},q=>q.environmentId===id?localCleaner(q):peer(q),a)
     },false)
   await server.connect(new StdioServerTransport())

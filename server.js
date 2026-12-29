@@ -104,7 +104,7 @@ if(process.argv[2]==='--peer') {
     server.registerTool(name,{description,inputSchema,annotations:{readOnlyHint,
       destructiveHint:name==='deletefamily'}},async args=>{
       try {
-        if(!config&&!['token_usage','oauth_login','oauth_status','select_device'].includes(name))
+        if(!config&&!['token_usage','oauth_login','oauth_status','select_device','account_snapshot'].includes(name))
           throw Error('invalid_configuration')
         const data=await fn(args)
         return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]}

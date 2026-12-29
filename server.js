@@ -1,4 +1,5 @@
 import {localAccountSnapshot,readQuotas} from './accounts.js'
+import {writable} from './skills/more-t3code-dashboard/context.js'
 import {login} from './oauth.js'
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -58,9 +59,24 @@ const row=z.object({
     pressure:z.object({memory:z.string(),cpu:z.string(),io:z.string(),disk:z.string()}).optional()
   }).optional()
 })
+const fingerprint=z.string().regex(/^[a-f0-9]{24}$/)
+const accountSnapshot=z.strictObject({
+  environmentId:idSchema,source:z.literal('local_t3_cache'),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
+  accounts:z.array(z.strictObject({
+    fingerprint,driver:idSchema,providerInstanceId:idSchema,providerInstanceIds:z.array(idSchema).min(1),
+    plan:idSchema.optional(),source:z.enum(['t3','magpie']).optional(),checkedAt:idSchema.nullable(),
+    full:z.boolean(),blockedWindows:z.array(z.strictObject({id:idSchema.optional(),
+      modelIds:z.array(idSchema).optional(),resetsAt:idSchema})).optional(),
+    credits:z.strictObject({availableCount:z.number(),nextExpiresAt:idSchema.optional()}).optional(),
+    windows:z.array(z.strictObject({id:idSchema.optional(),kind:idSchema.optional(),
+      windowDurationMins:z.number().optional(),usedPercent:z.number(),resetsAt:idSchema.optional(),
+      zeroSpendCap:z.boolean().optional(),modelIds:z.array(idSchema).optional()}))
+  }))
+})
 const context=z.object({
+  accountSnapshots:z.array(accountSnapshot).optional(),
   accountMode:accountMode.optional(),
-  account:z.strictObject({model:idSchema,options:z.record(idSchema,z.union([z.string(),z.boolean()]))}).optional(),
+  account:z.strictObject({driverKind:idSchema.optional(),model:idSchema,options:z.record(idSchema,z.union([z.string(),z.boolean()]))}).optional(),
   overrides,environmentId:idSchema,projectId:idSchema.optional(),sourceBound:z.boolean().optional(),
   requestedEnvironmentId:idSchema.optional(),rows:z.array(row).max(1000)
 })
@@ -68,6 +84,7 @@ const limit=z.number().int().min(1).max(30).default(5)
 async function worker(q) {
   if(!config) throw Error('invalid_configuration')
   if(q.environmentId!==await identity()) throw Error('target_mismatch')
+  if(q.action==='account_snapshot') return localAccountSnapshot(config[q.environmentId]?.accounts,q.environmentId,idSchema.optional().parse(q.driverKind))
   if(q.action==='snapshot') return snapshot(limit.parse(q.limit))
   if(!['preview','children','remote'].includes(q.action)) throw Error('invalid_peer_request')
   return localCleaner(q)
@@ -129,8 +146,17 @@ if(process.argv[2]==='--peer') {
     return {status:'starting_or_pending',next:'oauth_status'}
   },false)
   tool('token_usage','Local TokenMonitor archive totals and latest quota samples. pp is percentage points. No account names.',{},()=>tokens())
-  tool('account_snapshot','Read all local T3 provider accounts and quota windows without exposing email, workspace IDs, passwords, tokens or cookies. Use once per device for cross-device account deduplication.',{},
-    async()=>localAccountSnapshot(config?.[await identity(true)]?.accounts??{}))
+  tool('account_snapshot','Read pseudonymous subscription identities, channel aliases and quota windows locally or through a configured SSH peer.',
+    {environmentId:idSchema.optional(),driverKind:idSchema.optional()},async ({environmentId,driverKind})=>{
+      const id=await identity(true)
+      if(!environmentId||environmentId===id) return localAccountSnapshot(config?.[id]?.accounts,id,driverKind)
+      const inventory=discoverDevices(id,config??{})
+      const device=inventory.devices.find(d=>d.environmentId===environmentId)
+      if(!device?.accountPeer||device.status!=='reachable'||!writable(device.access)) throw Error('peer_not_configured')
+      const result=accountSnapshot.parse(await peer({environmentId,driverKind,action:'account_snapshot'}))
+      if(result.environmentId!==environmentId) throw Error('target_mismatch')
+      return result
+    })
 
   tool('devices','Check live T3 CLI link status and project mapping. No browser login.',{},
     async()=>discoverDevices(await identity(true),config))
@@ -172,18 +198,18 @@ if(process.argv[2]==='--peer') {
       if(!selected) throw Error('no_compatible_target')
       return {selected}
     })
-  tool('auto_delegate','Use collectContext(tools, overrides, {delegate:true}) to choose a device and a compatible Codex account together when enabled. Preview includes the chosen channel, plan and quota windows. Explicit overrides belong in context.overrides or top-level overrides for bridge only. Pass fresh native T3 context to prepare a delegate_task without login. native_dispatch_required is NOT submitted. Only an explicitly configured thread-bound bridge can submit directly.',
-    {expectedTarget:z.record(z.string(),z.unknown()).optional(),accountMode:accountMode.optional(),usedProviderInstanceIds:z.array(idSchema).optional(),
+  tool('auto_delegate','Use collectContext(tools, overrides, {delegate:true}) to choose a device and a compatible account together. Pass verified peer snapshots in context.accountSnapshots. account_probe_required is unsubmitted. Preview includes the chosen channel, plan and quota windows. Explicit overrides belong in context.overrides or top-level overrides for bridge only. Pass fresh native T3 context to prepare a delegate_task without login. native_dispatch_required is NOT submitted. Only an explicitly configured thread-bound bridge can submit directly.',
+    {expectedTarget:z.record(z.string(),z.unknown()).optional(),expectedAccountFingerprint:fingerprint.optional(),accountMode:accountMode.optional(),usedProviderInstanceIds:z.array(idSchema).optional(),
       overrides,context:context.optional(),task:z.string().trim().min(1),title:z.string().optional(),environmentId:idSchema.optional(),
       dryRun:z.boolean().default(true),clientRequestId:z.string().min(1).optional()},
     async a=>{
       if(a.context) {
         if(a.overrides) throw Error('use_context_overrides')
         const id=await identity()
-        const accounts=a.context.account?await readQuotas(config[id]?.accounts):undefined
+        const accounts=a.context.account&&(a.context.account.driverKind??'codex')==='codex'?await readQuotas(config[id]?.accounts):undefined
         return prepare(config,id,discoverDevices(id,config),a,Date.now(),accounts)
       }
-      if(a.expectedTarget) throw Error('native_context_required')
+      if(a.expectedTarget||a.expectedAccountFingerprint) throw Error('native_context_required')
       if(a.accountMode==='auto') throw Error('bridge_auto_account_unsupported')
       if(!process.env.T3_MCP_URL) throw Error('native_context_required')
       return withHost(call=>route(call,config,a))

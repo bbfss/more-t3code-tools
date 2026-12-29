@@ -468,7 +468,12 @@ function combinedFixture(t) {
     user:'private@example.invalid · Team'+(id==='a'?'':' · '+id.repeat(8)),
     windows:[{name:'5 hours',used:short,remaining:100-short,resetsAt:date(3600000)},
       {name:'7 days',used:weekly,remaining:100-weekly,resetsAt:date(86400000)}]})
-  const collect=(environmentId,overrides={})=>collectContext(f.tools,overrides,{delegate:true,environmentId})
+  // Existing clients sent only capability IDs and explicit private mappings.
+  const collect=async(environmentId,overrides={})=>{
+    const {accountSnapshots,...legacy}=await collectContext(f.tools,overrides,{delegate:true,environmentId})
+    if(legacy.account) delete legacy.account.driverKind
+    return legacy
+  }
   const choose=(context,accounts,params={})=>prepare(config,'desk',f.inventory,{context,...params},Date.now(),accounts)
   return {...f,config,dir,save,window,quote,collect,choose,date}
 }
@@ -511,7 +516,7 @@ test('unknown, incomplete, expired and exhausted subscriptions cannot silently f
   config.desk.accounts.magpiePath='missing'
   assert.throws(()=>choose(context),/quota_unavailable/)
   config.mini.instanceMap={}
-  assert.throws(()=>choose(context,[a,b]),/account_mapping/)
+  assert.equal(choose(context,[a,b]).status,'account_probe_required')
 })
 
 test('filters capabilities and ranks subscription reset time before device score, spreading parallel work',async t=>{
@@ -530,7 +535,7 @@ test('filters capabilities and ranks subscription reset time before device score
   state.providers.mini[0].canRunCrossProviderChildTask=false
   assert.equal(choose(await collect()).environmentId,'desk')
   delete config.mini.instanceMap
-  assert.throws(()=>choose(context,undefined,{environmentId:'mini'}),/account_mapping/)
+  assert.equal(choose(context,undefined,{environmentId:'mini'}).status,'account_probe_required')
 })
 
 test('stdio supports automatic account selection, target pin and no dispatch on quota errors',async t=>{
@@ -628,19 +633,19 @@ test('account_snapshot returns local anonymous subscription identities only',asy
   t.after(()=>{if(old===undefined)delete process.env.T3CODE_HOME;else process.env.T3CODE_HOME=old})
   mkdirSync(join(dir,'caches'))
   writeFileSync(join(dir,'caches','codex-a.json'),JSON.stringify({
-    driver:'codex',instanceId:'codex-a',status:'ready',auth:{status:'authenticated',
+    driver:'codex',instanceId:'codex-a',enabled:true,installed:true,status:'ready',auth:{status:'authenticated',
       email:'Private@Example.invalid',workspaceId:'team-a',label:'ChatGPT Business Subscription'},
     usageLimits:{checkedAt:new Date().toISOString(),windows:[{id:'session',kind:'session',
       windowDurationMins:300,usedPercent:20,resetsAt:new Date(Date.now()+3600000).toISOString()}]}
   }))
   const {localAccountSnapshot}=await import('./accounts.js')
   writeFileSync(join(dir,'caches','codex-a-alias.json'),JSON.stringify({
-    driver:'codex',instanceId:'codex-a-alias',status:'ready',auth:{status:'authenticated',
+    driver:'codex',instanceId:'codex-a-alias',enabled:true,installed:true,status:'ready',auth:{status:'authenticated',
       email:'PRIVATE@example.invalid',workspaceId:'team-a',label:'ChatGPT Business Subscription'},
     usageLimits:{checkedAt:new Date(Date.now()+1000).toISOString(),windows:[]}
   }))
   writeFileSync(join(dir,'caches','antigravity-a.json'),JSON.stringify({
-    driver:'antigravity',instanceId:'antigravity-a',status:'ready',auth:{status:'authenticated',
+    driver:'antigravity',instanceId:'antigravity-a',enabled:true,installed:true,status:'ready',auth:{status:'authenticated',
       email:'PRIVATE@example.invalid',profileId:'gemini-a',label:'Gemini Team'},
     usageLimits:{checkedAt:new Date().toISOString(),windows:[]}
   }))
@@ -653,4 +658,286 @@ test('account_snapshot returns local anonymous subscription identities only',asy
   assert.equal(result.accounts.find(a=>a.driver==='codex').plan,'team')
   assert(!JSON.stringify(result).includes('Private@Example'))
   assert(!JSON.stringify(result).includes('team-a'))
+})
+
+test('peer snapshots deduplicate across names and keep every compatible alias without instanceMap',async t=>{
+  const {collect,choose,config,state}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  delete config.mini.instanceMap
+  const peer=await localAccountSnapshot({},'mini')
+  const [first,second]=peer.accounts
+  first.providerInstanceId='hidden'
+  first.providerInstanceIds=['hidden','west']
+  second.providerInstanceId='east'
+  second.providerInstanceIds=['east']
+  const context={...await collect(),accountSnapshots:[peer]}
+  const selected=choose(context)
+  assert.equal(selected.target.providerInstanceId,'west')
+  assert.equal(selected.account.eligibleCount,2)
+  assert.equal(selected.account.fingerprint,first.fingerprint)
+  assert.equal(selected.environmentId,'mini')
+  const next=choose(context,undefined,{usedProviderInstanceIds:selected.usedProviderInstanceIds})
+  assert.equal(next.target.providerInstanceId,'east')
+  assert.equal(next.account.reused,false)
+  const onDesk=choose(await collect('desk'),undefined,{usedProviderInstanceIds:selected.usedProviderInstanceIds})
+  assert.equal(onDesk.target.providerInstanceId,'b')
+  state.machines.mini.cpuUsedPercent=99
+  assert.equal(choose({...await collect(),accountSnapshots:[peer]}).environmentId,'desk')
+})
+
+test('a busy device cannot hide exhausted quotas shared with other devices',async t=>{
+  const {tools,choose,config,state,save,window}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  delete config.mini.instanceMap
+  const peer=await localAccountSnapshot({},'mini')
+  for(const [i,a] of peer.accounts.entries()) {
+    a.providerInstanceId=i?'west':'east'
+    a.providerInstanceIds=[a.providerInstanceId]
+    a.windows[0].usedPercent=100
+  }
+  state.machines.mini.cpuUsedPercent=99
+  const context=await collectContext(tools,{},{delegate:true,accountSnapshots:[peer]})
+  assert.throws(()=>choose(context,undefined,task),/quota_exhausted/)
+  peer.accounts.pop()
+  const result=choose(context)
+  assert.equal(result.account.eligibleCount,1)
+  assert.equal(result.target.providerInstanceId,'b')
+  // A local quota still applies when only the remote can run the task.
+  state.machines.mini.cpuUsedPercent=0
+  state.machines.desk.cpuUsedPercent=99
+  peer.accounts[0].windows[0].usedPercent=10
+  save('a',[window(300,100),window(10080,50)])
+  const remote=await collectContext(tools,{},{delegate:true,accountSnapshots:[peer]})
+  assert.throws(()=>choose(remote,undefined,task),/quota_exhausted/)
+})
+
+test('verified remote exhaustion survives a subsequent failure to read machine metrics',async t=>{
+  const {tools,choose,state}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const peer=await localAccountSnapshot({},'mini')
+  for(const a of peer.accounts) a.windows[0].usedPercent=100
+  state.reject=(name,id)=>id==='mini'&&name==='t3_environment_read'
+  const context=await collectContext(tools,{},{delegate:true,accountSnapshots:[peer]})
+  assert.equal(context.rows[1].reason,'snapshot_unavailable')
+  assert.equal(context.rows[1].compatible,false)
+  assert.throws(()=>choose(context,undefined,task),/quota_exhausted/)
+  // A missing machine snapshot cannot create a route for a remote-only subscription.
+  peer.accounts[0].fingerprint='1'.repeat(24)
+  peer.accounts[0].windows[0].usedPercent=1
+  const result=choose(context)
+  assert.equal(result.environmentId,'desk')
+  assert.equal(result.account.eligibleCount,1)
+})
+
+test('all aliases retain active model and provider pool limits when a newer reading omits them',async t=>{
+  const {save,window,date,state,tools,choose}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const driver='antigravity'
+  const record=(id,age,windows)=>save(id,[],{driver,
+    auth:{status:'authenticated',type:'oauth-personal',email:'private@example.invalid'},
+    models:['tiny','gemini-demo','claude-demo'].map(slug=>({slug})),usageLimits:{checkedAt:date(age),windows}})
+  state.source.providers[0].driverKind=driver
+  for(const providers of Object.values(state.providers)) for(const p of providers) {
+    p.driverKind=driver
+    p.models=['tiny','gemini-demo','claude-demo'].map(id=>({...cap.models[0],id}))
+  }
+  const collect=(model,filter={environmentId:'desk'})=>collectContext(tools,{model},{delegate:true,...filter})
+  record('a',-2000,[{...window(300,100),modelIds:['tiny']}])
+  record('b',-1000,[window(300,20)])
+  const tiny=await collect('tiny')
+  assert.throws(()=>choose(tiny,undefined,task),/quota_exhausted/)
+  const peer=await localAccountSnapshot({},'mini',driver)
+  peer.accounts[0].providerInstanceId='west'
+  peer.accounts[0].providerInstanceIds=['west']
+  record('a',-2000,[{...window(300,100),modelIds:['tiny'],resetsAt:date(-1000)}])
+  assert.equal(choose(tiny).account.windows[0].remainingPercent,80)
+  const remote=await collect('tiny',{environmentId:'mini',accountSnapshots:[peer]})
+  assert.throws(()=>choose(remote,undefined,task),/quota_exhausted/)
+  record('a',-2000,[{...window(10080,100),id:'3p-weekly'}])
+  assert.equal(choose(await collect('gemini-demo')).account.eligibleCount,1)
+  const claude=await collect('claude-demo')
+  assert.throws(()=>choose(claude,undefined,task),/quota_exhausted/)
+})
+
+test('Codex quota blocks follow the model across aliases, Magpie and peer snapshots',async t=>{
+  const {tools,choose,state,save,window,quote}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  state.providers.desk=state.providers.desk.slice(0,1)
+  const local=await collectContext(tools,{},{delegate:true,environmentId:'desk'})
+  const windows=[window(300,10),window(10080,50)]
+  const scoped=model=>({...window(60,100),modelIds:[model]})
+  save('a',[...windows,scoped('other')])
+  assert.equal(choose(local).target.providerInstanceId,'a')
+  assert.equal(choose(local,[quote('a',25),quote('b',25)]).account.windows[0].remainingPercent,75)
+  const auth={email:'PRIVATE@example.invalid',workspaceId:'aaaaaaaa-workspace',
+    label:'ChatGPT Business Subscription',status:'authenticated'}
+  save('alias',[...windows,scoped('tiny')],{auth})
+  assert.throws(()=>choose(local,[quote('a',25),quote('b',25)]),/quota_exhausted/)
+  const peer=await localAccountSnapshot({},'mini')
+  const a=peer.accounts.find(a=>a.providerInstanceId==='a')
+  peer.accounts=[{...a,providerInstanceId:'east',providerInstanceIds:['east']}]
+  save('a',windows)
+  save('alias',windows,{auth})
+  const remote=await collectContext(tools,{},{delegate:true,environmentId:'mini',accountSnapshots:[peer]})
+  assert.throws(()=>choose(remote),/quota_exhausted/)
+})
+
+test('peer-only subscriptions, same-name channels and changed login on a pinned target',async t=>{
+  const {collect,choose,config,state,dir,window}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const peer=await localAccountSnapshot({},'mini')
+  const [a]=peer.accounts
+  peer.accounts=[{...a,fingerprint:'0'.repeat(24),windows:[window(300,18,0.5),window(10080,70)]}]
+  state.providers.mini[0].providerInstanceId='a'
+  config.mini.instanceMap={b:'a'}
+  const context={...await collect(),accountSnapshots:[peer]}
+  const preview=choose(context)
+  assert.equal(preview.account.eligibleCount,3)
+  assert.equal(preview.environmentId,'mini')
+  assert.equal(preview.target.providerInstanceId,'a')
+  assert.equal(preview.account.windows[0].remainingPercent,82)
+  const local=choose(context,undefined,{usedProviderInstanceIds:preview.usedProviderInstanceIds})
+  assert.equal(local.environmentId,'desk')
+  assert.equal(local.target.providerInstanceId,'a')
+  for(const id of ['a','b']) rmSync(join(dir,'caches',id+'.json'))
+  const pinned={...task,expectedTarget:preview.target,expectedAccountFingerprint:preview.account.fingerprint}
+  assert.equal(choose(context,undefined,pinned).status,'native_dispatch_required')
+  peer.accounts[0].fingerprint='1'.repeat(24)
+  const changed=choose(context,undefined,pinned)
+  assert.equal(changed.status,'selection_changed')
+  assert(!changed.next)
+})
+
+test('stale, conflicting, exhausted and missing peer identity cannot dispatch',async t=>{
+  const {collect,choose,config,date}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const peer=await localAccountSnapshot({},'mini')
+  const ctx=await collect('mini')
+  const local=peer.accounts[0]
+  peer.accounts=[{...local,providerInstanceIds:['west'],providerInstanceId:'west'}]
+  const choosePeer=(...accountSnapshots)=>choose({...ctx,accountSnapshots},undefined,task)
+  assert.throws(()=>choosePeer({...peer,checkedAt:date(-121000)}),/snapshot_invalid/)
+  assert.throws(()=>choosePeer(peer,peer),/snapshot_invalid/)
+  assert.throws(()=>choosePeer({...peer,accounts:[...peer.accounts,...peer.accounts]}),/snapshot_invalid/)
+  assert.throws(()=>choosePeer({...peer,accounts:[]}),/account_unavailable/)
+  assert.throws(()=>choosePeer({...peer,accounts:[{...peer.accounts[0],checkedAt:date(-3600000)}]}),/quota_unavailable/)
+  assert.throws(()=>choosePeer({...peer,accounts:[{...peer.accounts[0],full:true}]}),/quota_exhausted/)
+  delete config.mini.instanceMap
+  assert.equal(choosePeer({...peer,environmentId:'other'}).status,'account_probe_required')
+  const result=choose(await collect(),undefined,task)
+  assert.equal(result.submitted,false)
+  assert.deepEqual(result.missingAccountSnapshots,['mini'])
+  assert(!result.next)
+  assert.deepEqual(choose(await collect()).missingAccountSnapshots,['mini'])
+})
+
+test('automatic SSH peer collection checks environment and does not probe on inheritance',async t=>{
+  const {tools,inventory,choose,config}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const peer=await localAccountSnapshot({},'mini')
+  config.mini={ssh:['fixture']}
+  inventory.devices.find(d=>!d.local).accountPeer=true
+  peer.accounts.forEach((a,i)=>{a.providerInstanceId=i?'west':'east';a.providerInstanceIds=[a.providerInstanceId]})
+  let probes=0
+  const native=new Proxy(tools,{get:(t,k)=>k.endsWith('__account_snapshot')?async args=>{
+    probes++
+    assert.equal(args.environmentId,'mini')
+    return {structuredContent:peer}
+  }:t[k]})
+  const collect=()=>collectContext(native,{},{delegate:true})
+  await collectContext(native)
+  assert.equal(probes,0)
+  assert.equal(choose(await collect()).environmentId,'mini')
+  assert.equal(probes,1)
+  peer.environmentId='another'
+  const failed=await collect()
+  assert.equal(failed.rows[1].reason,'account_snapshot_unavailable')
+  assert.equal(choose(failed).environmentId,'desk')
+  assert.deepEqual(choose(failed).missingAccountSnapshots,['mini'])
+  assert.equal(choose(failed,undefined,task).status,'account_probe_required')
+})
+
+test('generic credentials stay opaque, scoped and separate from unavailable providers',async t=>{
+  const {save,window,dir,state,tools,choose}=combinedFixture(t)
+  const {localAccountSnapshot}=await import('./accounts.js')
+  for(const id of ['a','b','disabled','unknown']) save(id,[],{
+    driver:'demo-api',enabled:id!=='disabled',auth:{status:'authenticated',label:'sensitive',endpoint:'private-origin'},
+    usageLimits:{checkedAt:new Date(Date.now()-1000).toISOString(),
+      credentialFingerprint:id==='unknown'?undefined:'private-value',windows:[
+        {...window(300,15),modelIds:['tiny']},{...window(300,100),modelIds:['other']}]} })
+  writeFileSync(join(dir,'caches','auth.json'),'{}')
+  const snap=await localAccountSnapshot()
+  assert.equal(snap.unidentifiedCount,1)
+  assert.deepEqual((await localAccountSnapshot({magpiePath:'missing'},'desk','demo-api')).accounts,snap.accounts)
+  assert.equal(snap.accounts.length,1)
+  assert.deepEqual(snap.accounts[0].providerInstanceIds,['a','b'])
+  assert(!/private-|sensitive|credentialFingerprint|disabled|auth.json/.test(JSON.stringify(snap)))
+  state.source.providers[0].driverKind='demo-api'
+  for(const p of state.providers.desk) p.driverKind='demo-api'
+  const context=await collectContext(tools,{},{delegate:true,environmentId:'desk'})
+  const result=choose(context)
+  assert.equal(result.target.driverKind,'demo-api')
+  assert.equal(result.account.eligibleCount,1)
+  assert.equal(result.account.windows[0].remainingPercent,85)
+})
+
+test('stdio account_snapshot and auto_delegate round trip without account mappings',async t=>{
+  const {dir,config,state,tools}=combinedFixture(t)
+  delete config.mini.instanceMap
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const cli=join(dir,process.platform==='win32'?'peer t3.cmd':'peer t3')
+  writeFileSync(join(dir,'links.json'),JSON.stringify(state.links))
+  writeFileSync(cli,process.platform==='win32'?'@echo off\r\ntype "%~dp0links.json"\r\n':
+    '#!/bin/sh\ncat "$T3CODE_HOME/links.json"\n')
+  chmodSync(cli,0o700)
+  const conf=join(dir,'config.json')
+  writeFileSync(conf,JSON.stringify(config))
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:cli,MORE_T3_CONFIG:conf})
+  const snap=await call('account_snapshot')
+  assert.equal(snap.environmentId,'desk')
+  assert.deepEqual((await call('account_snapshot',{driverKind:'other'})).accounts,[])
+  assert(!JSON.stringify(snap).includes('@'))
+  assert.equal((await call('account_snapshot',{environmentId:'mini'})).error,'peer_not_configured')
+  snap.environmentId='mini'
+  for(const [i,a] of snap.accounts.entries()) {
+    a.providerInstanceId=i?'west':'east'
+    a.providerInstanceIds=[a.providerInstanceId]
+  }
+  const context=await collectContext(tools,{},{delegate:true,accountSnapshots:[snap]})
+  const result=await call('auto_delegate',{task:'preview',context})
+  assert.equal(result.target.providerInstanceId,'east')
+  assert.equal(result.account.eligibleCount,2)
+  assert.equal(result.environmentId,'mini')
+  const dispatch=await call('auto_delegate',{...task,context,expectedTarget:result.target,
+    expectedAccountFingerprint:result.account.fingerprint})
+  assert.equal(dispatch.status,'native_dispatch_required')
+  assert.deepEqual(dispatch.next.arguments.target,result.target)
+  assert(!/fingerprint|private-|accountSnapshots|windows/.test(JSON.stringify(dispatch.next)))
+})
+
+test('new collectors never use an old mapping in place of an unverified peer',async t=>{
+  const {tools,choose}=combinedFixture(t)
+  const context=await collectContext(tools,{},{delegate:true})
+  assert.deepEqual(context.accountSnapshots,[])
+  const {accountSnapshots,...omitted}=context
+  assert.equal(choose(omitted,undefined,task).status,'account_probe_required')
+  const preview=choose(context)
+  assert.equal(preview.environmentId,'desk')
+  assert.deepEqual(preview.missingAccountSnapshots,['mini'])
+  const result=choose(context,undefined,task)
+  assert.equal(result.status,'account_probe_required')
+  assert(!result.next)
+})
+
+test('read-only worker verifies its own environment before emitting the snapshot',async t=>{
+  const {dir}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const run=environmentId=>execFileSync(process.execPath,[join(root,'server.js'),'--peer'],{
+    env:{...process.env,T3CODE_HOME:dir,MORE_T3_CONFIG:''},encoding:'utf8',
+    input:JSON.stringify({action:'account_snapshot',environmentId})
+  })
+  assert.throws(()=>run('mini'))
+  assert.equal(JSON.parse(run('desk')).accounts.length,2)
 })

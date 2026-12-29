@@ -9,10 +9,10 @@ description: 同时推荐设备和账号，显示套餐、5 小时及每周剩�
 
 仅保留满足项目、文件、工具、权限和任务资源要求的候选。以 t3_thread_list 的活跃项目为准，远端同时核验 CLI 与宿主链接可写。核实固定项目映射，或用分页 t3_project_list 唯一匹配仓库 canonicalKey 和 origin。禁止按同名、路径或相同项目 ID 猜测。不得把未核验项改为 compatible。
 
-Codex 使用设备配置的账号模式。自动模式保留 context.account、accountMode、每台设备的 providerInstanceIds 及原始模型和选项。每个候选必须支持子任务、指定模型、选项和必要的跨渠道权限。用户指定渠道时在采集前传 overrides.providerInstanceId，原样保留采集结果。指定继承时在采集选项与请求中都传 accountMode="inherit"。无法核验、额度不足或映射缺失时说明原因，不换成继承模式。其他驱动沿用原渠道。
+自动选账号时使用本机的 accounts.mode 设置。用户明确要求自动选择或沿用当前渠道时，在采集选项和 auto_delegate 请求中都传 accountMode="auto" 或 "inherit"。用户固定渠道时在采集前传 overrides.providerInstanceId。保留采集结果中的 account、accountMode、overrides、accountSnapshots 和每台设备的 providerInstanceIds。候选必须支持子任务、指定模型、选项和必要的跨渠道权限。自动模式只使用已核实身份且当前模型各适用窗口均有余量的订阅。禁止按同名猜账号、改用继承模式或自动兑卡。
 
-用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 是按登录账号和订阅工作区去重的可用账号数。同一订阅可通过多台设备执行，额度只算一次。若 account.reused 为真，标明本批复用。其他数据从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
+本机身份由服务读取。有 SSH 的已配置设备由采集器读取 account_snapshot。跨设备按匿名标识去重，同一订阅在不同机器或渠道只计一次额度，同一邮箱的不同工作区分别计算。未取得快照的设备列在 missingAccountSnapshots 中。仅预览时标明覆盖范围，account_probe_required 表示缺少快照，禁止启动探测任务。
 
-只调用 `auto_delegate({task,context,dryRun:true})` 获取联合推荐。未提供任务时用“只读选机选账号预览”。保留 preview.target 供后续按预览委派，注明有效期。select_device({rows}) 仅用于已有机器快照排序。禁止提交任务、唤醒设备、委派探测、登录或兑换重置卡。
+用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 为去重后的可用订阅数。若 account.reused 为真，标明本批复用。从 account.windows 提取 300 和 10080 分钟的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”。缺失的数据标为未知。禁止展示匿名标识、邮箱、工作区 ID、登录信息或原始快照。
 
-每台候选设备的账号身份必须通过该设备上的 More T3 account_snapshot 只读探针获得。探针只返回本地生成的匿名 fingerprint、driver、plan 和额度窗口，不返回邮箱、工作区、密码、Cookie 或 Token。跨设备先按 fingerprint 去重，无法取得或无法匹配 fingerprint 时标记“身份未核实”，保留独立额度，不猜测为同一账号。
+只调用 `auto_delegate({task,context,dryRun:true})` 获取联合推荐。未提供任务时用“只读选机选账号预览”。保留 preview.target 和可用的 preview.account.fingerprint 供后续按预览委派，注明有效期。select_device({rows}) 仅用于已有机器快照排序。禁止提交任务、唤醒设备、委派探测、登录或兑换重置卡。

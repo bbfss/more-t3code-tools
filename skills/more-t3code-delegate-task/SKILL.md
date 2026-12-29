@@ -11,12 +11,22 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 仅保留满足项目、文件、工具、权限和任务资源要求的候选。以 t3_thread_list 的活跃项目为准，远端同时核验 CLI 与宿主链接可写。核实固定项目映射，或用分页 t3_project_list 唯一匹配仓库 canonicalKey 和 origin。禁止按同名、路径或相同项目 ID 猜测。不得把未核验项改为 compatible。
 
-Codex 使用设备配置的账号模式。自动模式保留 context.account、accountMode、每台设备的 providerInstanceIds 及原始模型和选项。每个候选必须支持子任务、指定模型、选项和必要的跨渠道权限。用户指定渠道时在采集前传 overrides.providerInstanceId，原样保留采集结果。指定继承时在采集选项与请求中都传 accountMode="inherit"。无法核验、额度不足或映射缺失时说明原因，不换成继承模式。其他驱动沿用原渠道。
+自动选账号时使用本机的 accounts.mode 设置。用户明确要求自动选择或沿用当前渠道时，在采集选项和 auto_delegate 请求中都传 accountMode="auto" 或 "inherit"。用户固定渠道时在采集前传 overrides.providerInstanceId。保留采集结果中的 account、accountMode、overrides、accountSnapshots 和每台设备的 providerInstanceIds。候选必须支持子任务、指定模型、选项和必要的跨渠道权限。自动模式只使用已核实身份且当前模型各适用窗口均有余量的订阅。禁止按同名猜账号、改用继承模式或自动兑卡。
 
-用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 是按登录账号和订阅工作区去重的可用账号数。同一订阅可通过多台设备执行，额度只算一次。若 account.reused 为真，标明本批复用。其他数据从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
+本机身份由服务读取。有 SSH 的已配置设备由采集器读取 account_snapshot。跨设备按匿名标识去重，同一订阅在不同机器或渠道只计一次额度，同一邮箱的不同工作区分别计算。未取得快照的设备列在 missingAccountSnapshots 中。仅预览时标明覆盖范围，account_probe_required 表示缺少快照，禁止启动探测任务。
 
-只预览时用 `auto_delegate({task,context,dryRun:true})` 并停止。实际委派时生成唯一 clientRequestId，传入 task、context、clientRequestId 和 dryRun:false。同批并行任务逐个准备，向下一次调用传入上一份结果中的 usedProviderInstanceIds。用户要求按先前推荐执行时，附上 expectedTarget=preview.target。selection_changed 表示尚未提交，展示新推荐并保留原限制。不要改用其他桥接方式。
+用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 为去重后的可用订阅数。若 account.reused 为真，标明本批复用。从 account.windows 提取 300 和 10080 分钟的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”。缺失的数据标为未知。禁止展示匿名标识、邮箱、工作区 ID、登录信息或原始快照。
 
-仅当返回 native_dispatch_required 且 submitted=false 时，核对 next.tool 为 delegate_task、next.arguments 的任务、权限、clientRequestId、target、mode="async" 和 isolation="shared"。在 expiresAt 前原样调用原生 delegate_task 一次。过期且尚未提交才重新采样并重新准备。收到真实 taskId 才报告已提交，starting 不代表已经运行。提交结果不明时保留请求号核查，禁止重试或改用 thread start。
+只预览时用 `auto_delegate({task,context,dryRun:true})` 并停止。实际委派时生成唯一 clientRequestId，传入 task、context、clientRequestId 和 dryRun:false。同批并行任务逐个准备，向下一次调用原样传入上一份结果的 usedProviderInstanceIds。按先前推荐执行时附上 expectedTarget=preview.target，自动模式还要附上 expectedAccountFingerprint=preview.account.fingerprint。selection_changed 表示目标或登录账号已变，尚未提交。展示新推荐并保留原限制。
 
-每台候选设备的账号身份必须通过该设备上的 More T3 account_snapshot 只读探针获得。探针只返回本地生成的匿名 fingerprint、driver、plan 和额度窗口，不返回邮箱、工作区、密码、Cookie 或 Token。跨设备先按 fingerprint 去重，无法取得或无法匹配 fingerprint 时标记“身份未核实”，保留独立额度，不猜测为同一账号。
+## 补齐远端身份
+
+只有已获授权的实际委派返回 account_probe_required 时，才为 missingAccountSnapshots 中的设备各发一次只读探测。每次探测都会消耗一次模型调用。
+
+1. 核对该端可写链接、已匹配项目、设备余量、orchestrator_capabilities 和可用的探测渠道。使用原生 delegate_task，mode="async"，isolation="shared"，明确绑定该端 environmentId、projectId、核实的 providerInstanceId、模型与选项。探测使用独立请求号。禁止将业务任务、账号凭据或登录态发给探针。
+2. 探测任务只要求在目标本机调用一次 More T3 的 `account_snapshot({driverKind})`，driverKind 取 context.account.driverKind。返回完整的脱敏 structuredContent JSON。禁止登录、读取凭证、修改文件或再次委派。
+3. 跟随原生工具的完成通知，核对回执所属设备和快照的 environmentId。快照只能用于本轮，最多 120 秒。把结果数组传给 `collectContext(tools, overrides, {delegate:true, accountSnapshots})`，保留设备、账号模式、模型和任务限制，重新核验资源与项目后再准备原请求。快照无效、探测不可用或身份仍未核实时，说明受阻设备，不提交原任务。
+
+## 提交任务
+
+仅当返回 native_dispatch_required 且 submitted=false 时，核对 next.tool 为 delegate_task、next.arguments 的任务、权限、clientRequestId、target、mode="async" 和 isolation="shared"。在 expiresAt 前原样调用原生 delegate_task 一次。过期且尚未提交才重新采样并重新准备。收到真实 taskId 才报告已提交，starting 不代表已经运行。提交结果不明时保留请求号核查，禁止重试、改用 thread start 或切换桥接方式。

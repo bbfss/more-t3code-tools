@@ -43,6 +43,7 @@ export function discoverDevices(id,config,list=listLinks) {
     source:links?'t3_cli':'configuration',...id?{}:{error:'environment_unbound'},devices:[...ids].map(environmentId=>{
     const x=map.get(environmentId),local=environmentId===id
     return {environmentId,local,label:config[environmentId]?.label??x?.label,
+      ...config[environmentId]?.ssh?.length&&!local?{accountPeer:true}:{},
       projectId:config[environmentId]?.projectId,
       status:local?'reachable':links?linkedStatus(x):'unknown',access:x?.access}
   })}
@@ -58,19 +59,18 @@ function requested(context,environmentId) {
 }
 
 export function prepare(config,localId,inventory,{context,task,title,environmentId,clientRequestId,dryRun=true,
-  accountMode,expectedTarget,usedProviderInstanceIds=[]},now=Date.now(),accounts) {
+  accountMode,expectedTarget,expectedAccountFingerprint,usedProviderInstanceIds=[]},now=Date.now(),accounts) {
   const source=config[localId]?.projectId
   if(!localId||!context?.projectId||context.environmentId!==localId||context.sourceBound===false||
     (source?context.projectId!==source:context.sourceBound!==true)) throw Error('source_project_mismatch')
   const only=requested(context,environmentId)
-  const seen=new Set(),candidates=[]
+  const seen=new Set(),sources=new Set(),candidates=[]
   for(const row of context.rows) {
     const id=row.environmentId
     if(seen.has(id)) throw Error('duplicate_environment')
     seen.add(id)
-    if(only!==undefined&&only!==id) continue
     const option=config[id]??{},link=inventory.devices.find(x=>x.environmentId===id)
-    if(!row.projectId||!row.compatible||link?.status!=='reachable'||
+    if(!row.projectId||link?.status!=='reachable'||
       row.status!=null&&row.status!=='reachable'||option.projectId&&row.projectId!==option.projectId) continue
     if(id===localId) {
       if(row.projectId!==context.projectId) continue
@@ -78,6 +78,9 @@ export function prepare(config,localId,inventory,{context,task,title,environment
       if(inventory.source!=='t3_cli'||!writable(link.access)) continue
       if(!(source&&option.projectId)&&!(context.sourceBound&&row.projectMatch==='repository')) continue
     }
+    // Verified quota evidence survives a later failure to sample CPU or memory.
+    if(id!==localId) sources.add(id)
+    if(!row.compatible||only!==undefined&&only!==id) continue
     candidates.push({...row,status:link.status,weight:option.weight,alwaysOn:option.alwaysOn})
   }
   const mode=accountMode??context.accountMode??config[localId]?.accounts?.mode??'inherit'
@@ -87,7 +90,22 @@ export function prepare(config,localId,inventory,{context,task,title,environment
   if(auto) {
     const viable=candidates.filter(r=>select([r],now))
     if(!viable.length) throw Error('no_compatible_target')
-    eligible=accountCandidates(viable,config,localId,context,usedProviderInstanceIds,now,accounts)
+    const missing=viable.filter(r=>r.environmentId!==localId&&
+      !context.accountSnapshots?.some(s=>s.environmentId===r.environmentId)&&
+      (context.accountSnapshots||context.account.driverKind||config[r.environmentId]?.ssh?.length||!Object.keys(config[r.environmentId]?.instanceMap??{}).length))
+    const missingAccountSnapshots=missing.map(r=>r.environmentId)
+    const pending={status:'account_probe_required',submitted:false,missingAccountSnapshots}
+    if(missing.length&&(!dryRun||missing.length===viable.length)) return pending
+    try {
+      const accountSnapshots=context.accountSnapshots?.filter(s=>sources.has(s.environmentId))
+      eligible=accountCandidates(viable.filter(r=>!missing.includes(r)),config,localId,
+        {...context,accountSnapshots},usedProviderInstanceIds,now,accounts)
+    } catch(e) {
+      if(missing.length&&['quota_exhausted','account_unavailable','quota_unavailable_refresh_and_recollect'].includes(e.message))
+        return {...pending,reason:e.message}
+      throw e
+    }
+    if(missing.length) for(const r of eligible) r.choice.missingAccountSnapshots=missingAccountSnapshots
   }
   const selected=select(eligible,now)
   if(!selected) throw Error('no_compatible_target')
@@ -95,7 +113,8 @@ export function prepare(config,localId,inventory,{context,task,title,environment
   const target=makeTarget(id===localId,id,projectId,selected.choice?.target??context.overrides)
   const preview={...selected.choice,environmentId:id,projectId,score,target,expiresAt:sampledAt+15000}
   if(dryRun) return {status:'preview',...preview}
-  if(expectedTarget&&!isDeepStrictEqual(target,expectedTarget))
+  if(expectedTarget&&!isDeepStrictEqual(target,expectedTarget)||
+     expectedAccountFingerprint&&preview.account?.fingerprint!==expectedAccountFingerprint)
     return {...preview,status:'selection_changed',submitted:false}
   if(!clientRequestId?.trim()) throw Error('request_id_required')
   return {...preview,status:'native_dispatch_required',submitted:false,

@@ -1,8 +1,8 @@
 // Self-contained for the T3 tools sandbox. The local bridge uses this same collector.
 async function collectContext(tools,overrides={},filter={}) {
   async function get(name,params={}) {
-    const key=name==='devices'
-      ? typeof tools.mcp__more_t3_code__devices==='function'?'mcp__more_t3_code__devices':'mcp__more_t3_magpie__devices'
+    const key=['devices','account_snapshot'].includes(name)
+      ? (typeof tools.mcp__more_t3_code__devices==='function'?'mcp__more_t3_code__':'mcp__more_t3_magpie__')+name
       : 'mcp__t3_code__'+name
     const r=await tools[key](params)
     if(r.isError) throw Error(name+'_failed')
@@ -95,14 +95,14 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   const modelId=overrides.model??source.inheritedModel
   const driver=overrides.driverKind??source.providers?.find(p=>p.providerInstanceId===providerId)?.driverKind
   const configured=inventory.accountMode??current?.accountMode
-  const mode=filter.accountMode??(filter.delegate&&driver==='codex'&&!overrides.providerInstanceId?
+  const mode=filter.accountMode??(filter.delegate&&!overrides.providerInstanceId?
     configured??'inherit':'inherit')
   if(!['auto','inherit'].includes(mode)) throw Error('invalid_account_mode')
   const auto=mode==='auto'&&!overrides.providerInstanceId
   const switching=overrides.providerInstanceId&&providerId!==source.inheritedProviderInstanceId
   if(auto) {
     if(inventory.source==='bridge') throw Error('bridge_auto_account_unsupported')
-    if(driver!=='codex'||!modelId||!providerId) throw Error('codex_session_required')
+    if(!driver||!modelId||!providerId) throw Error('session_unavailable')
   }
   let account
   if(auto||switching) {
@@ -110,7 +110,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     const options=overrides.options??Object.fromEntries(source.inheritedOptions.map(o=>[o.id,o.value]))
     // T3 drops inherited model and options when changing provider instances.
     if(switching) overrides={...overrides,model:modelId,options}
-    else account={model:modelId,options}
+    else account={driverKind:driver,model:modelId,options}
   }
   // A project id is scoped to one environment. Never infer a remote mapping from
   // a title, path, ordinal, or a coincidentally identical id.
@@ -137,7 +137,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   const candidates=await Promise.all(ids.map(async id=>{
     const local=id===environmentId,d=devices.get(id),link=linked.get(id)
     const status=local?'reachable':linkedStatus(link)
-    const row={environmentId:id,status,compatible:false}
+    const row={environmentId:id,status,compatible:false,...link?.access?{access:link.access}:{}}
     if(status!=='reachable') return {...row,reason:'link_unavailable'}
     if(!bound) return {...row,reason:'source_project_mismatch'}
     if(!local) {
@@ -150,8 +150,8 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
       const cap=await call('orchestrator_capabilities',{...local?{}:{environmentId:id},search:modelId})
       if(cap.environmentId&&cap.environmentId!==id) return {...row,reason:'environment_mismatch'}
       if(auto) {
-        const verified={driverKind:'codex',options:account.options}
-        row.providerInstanceIds=cap.providers.filter(p=>p.driverKind==='codex'&&
+        const verified={driverKind:driver,options:account.options}
+        row.providerInstanceIds=cap.providers.filter(p=>p.driverKind===driver&&
           (local&&p.providerInstanceId===providerId||p.canRunCrossProviderChildTask===true)&&
           supports(cap,source,verified,p.providerInstanceId,modelId)).map(p=>p.providerInstanceId)
         if(!row.providerInstanceIds.length) return {...row,reason:'incompatible_provider'}
@@ -161,6 +161,23 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
       const match=await matchProject(id,d)
       return {...row,...match,compatible:!!match.projectId}
     } catch {return {...row,reason:'project_unavailable'}}
+  }))
+  // Quota reads may take seconds. Keep them outside the machine freshness window.
+  const accountSnapshots=[]
+  if(auto) await Promise.all(candidates.map(async row=>{
+    const id=row.environmentId
+    if(!row.compatible||id===environmentId) return
+    const saved=filter.accountSnapshots?.filter(s=>s.environmentId===id)??[]
+    if(saved.length>1) throw Error('account_snapshot_invalid')
+    if(saved.length) {accountSnapshots.push(saved[0]);return}
+    if(!devices.get(id)?.accountPeer) return
+    try {
+      const snapshot=await call('account_snapshot',{environmentId:id,driverKind:driver})
+      if(snapshot.environmentId!==id) throw Error()
+      accountSnapshots.push(snapshot)
+    } catch {
+      row.reason='account_snapshot_unavailable'
+    }
   }))
   // Read metrics last. Ineligible devices may still have useful read-only data.
   const rows=await Promise.all(candidates.map(async row=>{
@@ -175,6 +192,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     return {...row,compatible:false,reason:'snapshot_unavailable'}
   }))
   return {environmentId,projectId:thread.projectId??undefined,sourceBound:bound,
+    ...auto?{accountSnapshots}:{},
     ...filter.accountMode||configured==='auto'?{accountMode:mode}:{},...account?{account}:{},
     ...only?{requestedEnvironmentId:only}:{},...Object.keys(overrides).length?{overrides}:{},rows}
 }

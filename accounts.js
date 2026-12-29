@@ -21,34 +21,27 @@ export async function readQuotas(policy) {
   throw Error(unavailable)
 }
 
-function instances(ids,withWorkspaces) {
+function instances() {
   const dir=join(process.env.T3CODE_HOME||join(homedir(),'.t3'),'caches')
   const records=new Map(),workspaces=new Map()
   let files
   try {files=readdirSync(dir,{withFileTypes:true})} catch {throw Error('account_cache_unavailable_refresh_and_recollect')}
   for(const file of files) {
     const id=file.name.slice(0,-5)
-    if(!file.isFile()||!file.name.endsWith('.json')||id.toLowerCase()==='auth'||!withWorkspaces&&!ids.has(id)) continue
+    if(!file.isFile()||!file.name.endsWith('.json')||id.toLowerCase()==='auth') continue
     try {
       const c=JSON.parse(readFileSync(join(dir,file.name),'utf8'))
-      if(c.driver!=='codex'||c.instanceId!==id) continue
-      if(ids.has(id)) records.set(id,c)
+      if(typeof c.driver!=='string'||c.instanceId!==id) continue
+      records.set(id,c)
       // Ineligible instances can still disambiguate a subscription. Keep only their workspace IDs.
-      if(withWorkspaces&&identity(c)) {
+      if(c.driver==='codex'&&fingerprint(c)) {
         const key=subscriptionKey(c)
         if(!workspaces.has(key)) workspaces.set(key,new Set())
         workspaces.get(key).add(c.auth.workspaceId)
       }
     } catch {}
   }
-  if(!records.size) throw Error('account_cache_unavailable_refresh_and_recollect')
   return {records,workspaces}
-}
-
-function identity(c) {
-  const {email,workspaceId}=c?.auth??{}
-  if(typeof email==='string'&&email.trim()&&typeof workspaceId==='string'&&workspaceId.trim())
-    return JSON.stringify([email.trim().toLowerCase(),workspaceId.trim()])
 }
 
 function subscription(label='') {
@@ -97,19 +90,33 @@ function limits(c,accounts,workspaces) {
     usedPercent:w.used,resetsAt:w.resetsAt
   }))
   // A missing window must not hide an exhausted short or weekly allowance.
-  if(c.usageLimits?.windows?.some(w=>!windows.some(v=>v.windowDurationMins===w.windowDurationMins))) return
+  for(const w of c.usageLimits?.windows??[]) {
+    if(w.modelIds?.length) windows.push(w)
+    else if(!windows.some(v=>!v.modelIds?.length&&v.windowDurationMins===w.windowDurationMins)) return
+  }
   return {checkedAt:a.readAt,source:'magpie',plan:a.plan,windows}
 }
 
-function rank(c,accounts,policy,now,workspaces) {
+function sample(c,accounts,workspaces) {
   const cache=c.usageLimits
   const credits=cache?.resetCredits
   if(c.zeroSpendCap||cache?.zeroSpendCap||credits?.zeroSpendCap) return {full:true}
-  if(cache?.unavailable) return
-  if(accounts&&cache?.windows?.some(w=>(w.usedPercent===100||w.zeroSpendCap)&&Date.parse(w.resetsAt)>now))
-    return {full:true}
-  const snapshot=limits(c,accounts,workspaces)
-  const {checkedAt,windows,source,plan}=snapshot??{}
+  if(cache?.unavailable||cache?.needsUsageAccess) return
+  const data=limits(c,accounts,workspaces)
+  if(!Array.isArray(data?.windows)) return
+  return {...data,credits}
+}
+
+function rank(snapshot,policy,now,driver,model) {
+  const applies=w=>{
+    if(w?.modelIds?.length) return w.modelIds.includes(model)
+    if(driver==='antigravity'&&/^gemini-/.test(model)) return !w?.id?.startsWith('3p-')
+    if(driver==='antigravity'&&/^(claude|gpt)-/.test(model)) return !w?.id?.startsWith('gemini-')
+    return true
+  }
+  if(snapshot?.full||snapshot?.blockedWindows?.some(w=>applies(w)&&Date.parse(w.resetsAt)>now)) return {full:true}
+  const {checkedAt,source,plan,credits}=snapshot??{}
+  const windows=snapshot?.windows?.filter(applies)
   const age=now-Date.parse(checkedAt)
   if(!(age>=0&&age<=(policy.maxAgeMinutes??15)*60000)||!Array.isArray(windows)||!windows.length) return
   if(['team','plus','prolite'].includes(plan)&&!windows.some(w=>w?.windowDurationMins===10080)) return
@@ -136,57 +143,152 @@ function rank(c,accounts,policy,now,workspaces) {
     reason:reason??(short?'five_hour':'long_window')}}
 }
 
+function fingerprint(c) {
+  const auth=c?.auth
+  const email=typeof auth?.email==='string'?auth.email.trim().toLowerCase():''
+  const driver=c?.driver?.trim().toLowerCase()
+  const workspace=driver==='codex'?auth?.workspaceId:
+    auth?.workspaceId??auth?.profileId??(auth?.type==='oauth-personal'?'personal':undefined)
+  if(!driver) return
+  // A credential may rotate. Prefer the signed-in account and never collapse Codex workspaces.
+  const credential=c.usageLimits?.credentialFingerprint
+  let identity
+  if(email&&typeof workspace==='string'&&workspace.trim()) identity=['account',email,workspace.trim()]
+  else if(driver!=='codex'&&typeof credential==='string'&&credential.trim()) identity=['credential',credential.trim()]
+  else return
+  return createHash('sha256').update(JSON.stringify([driver,auth?.endpoint??'',...identity])).digest('hex').slice(0,24)
+}
+
+function ready(c) {
+  return c?.enabled===true&&c.installed===true&&c.status==='ready'&&c.auth?.status==='authenticated'
+}
+
+function latest(previous,next) {
+  if(previous?.full||!next) return previous
+  if(!next.full&&previous?.windows?.length&&!next.windows.length) return previous
+  if(next.full||!previous||Date.parse(next.checkedAt)>Date.parse(previous.checkedAt)) return next
+  return previous
+}
+
+function groupedRecords(records,workspaces,accounts,now) {
+  const groups=new Map()
+  for(const [id,c] of records) {
+    if(!ready(c)) continue
+    const key=fingerprint(c)
+    if(!key) continue
+    const codex=c.driver==='codex'
+    const snapshot=sample(c,codex?accounts:undefined,codex?workspaces.get(subscriptionKey(c)):undefined)
+    if(!groups.has(key)) groups.set(key,{fingerprint:key,driver:c.driver,plan:subscription(c.auth.label),ids:[]})
+    const group=groups.get(key)
+    group.ids.push(id)
+    group.sample=latest(group.sample,snapshot)
+    group.plan=group.sample?.plan??group.plan
+    // Keep T3 spend limits even if another alias or a Magpie reading supplies the quota.
+    for(const w of c.usageLimits?.windows??[]) {
+      if(!(w?.usedPercent===100||w?.zeroSpendCap)||!(Date.parse(w.resetsAt)>now)) continue
+      const {id,modelIds,resetsAt}=w
+      if(!modelIds?.length&&!(c.driver==='antigravity'&&/^(gemini|3p)-/.test(id))) group.full=true
+      else (group.blockedWindows??=[]).push({id,modelIds,resetsAt})
+    }
+  }
+  for(const group of groups.values()) {
+    if(group.full) group.sample={...group.sample,full:true}
+    else if(group.blockedWindows) group.sample={...group.sample,blockedWindows:group.blockedWindows}
+  }
+  return groups
+}
+
+export async function localAccountSnapshot(policy={},environmentId,driverKind) {
+  const {records,workspaces}=instances()
+  if(driverKind) for(const [id,c] of records) if(c.driver!==driverKind) records.delete(id)
+  const quotas=[...records.values()].some(c=>c.driver==='codex'&&ready(c))?await readQuotas(policy):undefined
+  const now=Date.now()
+  const groups=groupedRecords(records,workspaces,quotas,now)
+  const accounts=[]
+  const unidentifiedCount=[...records.values()].filter(c=>ready(c)&&!fingerprint(c)).length
+  for(const {fingerprint,driver,plan,ids,sample} of groups.values()) {
+    const {checkedAt,windows,source,credits,full,blockedWindows}=sample??{}
+    const aliases=ids.filter(id=>!id.includes('@')&&id!==records.get(id).auth.workspaceId)
+    if(!aliases.length) continue
+    accounts.push({fingerprint,driver,providerInstanceId:aliases[0],providerInstanceIds:aliases,plan,
+      source,checkedAt:checkedAt??null,full:!!full,blockedWindows,
+      windows:(windows??[]).map(({id,kind,windowDurationMins,usedPercent,resetsAt,zeroSpendCap,modelIds})=>({
+        id,kind,windowDurationMins,usedPercent,resetsAt,zeroSpendCap,modelIds})),
+      ...(credits?.availableCount>0?{credits:{availableCount:credits.availableCount,nextExpiresAt:credits.nextExpiresAt}}:{})})
+  }
+  return {environmentId,source:'local_t3_cache',checkedAt:new Date(now).toISOString(),unidentifiedCount,accounts}
+}
+
 export function accountCandidates(rows,config,localId,context,used,now,accounts) {
   const request=context.account
   const {model,options,driverKind}=context.overrides??{}
-  if(!request||model!==undefined&&request.model!==model||driverKind&&driverKind!=='codex'||
+  const driver=request?.driverKind??'codex'
+  if(!request||model!==undefined&&request.model!==model||driverKind&&driverKind!==driver||
      options!==undefined&&!isDeepStrictEqual(options,request.options)) throw Error('account_context_mismatch')
-  const pairs=[]
-  for(const row of rows) {
-    const providers=new Set(row.providerInstanceIds)
-    if(row.environmentId===localId) {
-      for(const id of providers) pairs.push({row,id,target:id})
-    } else {
-      const mapping=config[row.environmentId]?.instanceMap??{}
-      for(const [id,target] of Object.entries(mapping)) if(providers.has(target)) pairs.push({row,id,target})
+  const policy=config[localId]?.accounts??{}
+  if(driver==='codex'&&policy.magpiePath&&!accounts) throw Error(unavailable)
+  const {records,workspaces}=instances()
+  const local=groupedRecords(records,workspaces,accounts,now)
+  const taken=new Set()
+  for(const id of used) {
+    const key=/^fp:[0-9a-f]{24}$/.test(id)?id.slice(3):fingerprint(records.get(id))
+    if(!key) throw Error('unknown_used_instance')
+    taken.add(key)
+  }
+  // Subscription limits apply to all machines, even when a machine is too busy to run work.
+  const groups=new Map(),peers=new Map()
+  function observe(key,snapshot) {
+    if(!groups.has(key)) groups.set(key,{routes:[]})
+    const group=groups.get(key)
+    const quota=rank(snapshot,policy,now,driver,request.model)
+    if(quota?.full||quota&&!group.quota?.full&&(!group.quota||
+      Date.parse(quota.details.checkedAt)>Date.parse(group.quota.details.checkedAt))) group.quota=quota
+    return {group,verified:!!quota&&!quota.full}
+  }
+  const byKey=new Map()
+  for(const [key,account] of local) {
+    if(account.driver===driver) byKey.set(key,observe(key,account.sample))
+  }
+  for(const snapshot of context.accountSnapshots??[]) {
+    const id=snapshot.environmentId,age=now-Date.parse(snapshot.checkedAt)
+    if(peers.has(id)||!(age>=-5000&&age<=120000)) throw Error('account_snapshot_invalid')
+    const aliases=new Map()
+    peers.set(id,aliases)
+    for(const a of snapshot.accounts) {
+      if(a.driver!==driver) continue
+      const entry=observe(a.fingerprint,a)
+      for(const target of a.providerInstanceIds) {
+        if(aliases.has(target)) throw Error('account_snapshot_invalid')
+        aliases.set(target,entry)
+      }
     }
   }
-  if(!pairs.length) throw Error('account_mapping_or_capability_missing')
-  const policy=config[localId]?.accounts??{}
-  if(policy.magpiePath&&!accounts) throw Error(unavailable)
-  const ids=new Set([...used,...pairs.map(p=>p.id)])
-  const {records,workspaces}=instances(ids,!!accounts)
-  const taken=new Map()
-  for(const id of used) {
-    const key=identity(records.get(id))
-    if(!key) throw Error('unknown_used_instance')
-    if(!taken.has(key)) taken.set(key,id)
-  }
-  // Each subscription has one quota, even when several machines or aliases expose it.
-  const groups=new Map()
-  for(const pair of pairs) {
-    const c=records.get(pair.id),key=identity(c)
-    if(!key||c.enabled!==true||c.installed!==true||c.status!=='ready'||c.auth.status!=='authenticated'||
-      !Array.isArray(c.models)||!c.models.some(m=>m?.slug===request.model)) continue
-    if(!groups.has(key)) groups.set(key,{routes:[],ids:new Set()})
-    const group=groups.get(key)
-    group.routes.push(pair)
-    group.ids.add(pair.id)
+  for(const row of rows) {
+    const providers=new Set(row.providerInstanceIds)
+    const peer=peers.get(row.environmentId)
+    const routes=peer||row.environmentId===localId?[...providers].map(id=>[id,id]):
+      Object.entries(config[row.environmentId]?.instanceMap??{})
+    for(const [id,target] of routes) {
+      if(!providers.has(target)) continue
+      let entry=peer?.get(target)
+      if(!peer) {
+        const c=records.get(id)
+        if(!ready(c)||c.driver!==driver||
+           !Array.isArray(c.models)||!c.models.some(m=>m?.slug===request.model)) continue
+        entry=byKey.get(fingerprint(c))
+      }
+      if(!entry) continue
+      entry.group.matched=true
+      if(entry.verified) entry.group.routes.push({row,target})
+    }
   }
   const pool=[]
   let unknown=false,full=false
-  for(const [key,group] of groups) {
-    let quota
-    for(const id of group.ids) {
-      const c=records.get(id)
-      const sample=rank(c,accounts,policy,now,workspaces.get(subscriptionKey(c)))
-      if(!sample) continue
-      if(sample.full) {quota=sample;break}
-      if(!quota||Date.parse(sample.details.checkedAt)>Date.parse(quota.details.checkedAt)) quota=sample
-    }
-    if(!quota) {unknown=true;continue}
-    if(quota.full) {full=true;continue}
-    pool.push({...quota,routes:group.routes,reused:taken.has(key)})
+  for(const [key,{routes,quota,matched}] of groups) {
+    if(!matched) continue
+    if(quota?.full) {full=true;continue}
+    if(!routes.length) {unknown=true;continue}
+    pool.push({...quota,key,routes,reused:taken.has(key)})
   }
   if(!pool.length) throw Error(unknown?unavailable:full?'quota_exhausted':'account_unavailable')
   const compare=(a,b)=>Number(a.reused)-Number(b.reused)||a.tier-b.tier||(a.at===b.at?0:a.at-b.at)
@@ -196,57 +298,17 @@ export function accountCandidates(rows,config,localId,context,used,now,accounts)
     if(compare(account,pool[0])) break
     for(const route of account.routes) {
       const previous=eligible.get(route.row)
-      if(previous&&previous.route.id.localeCompare(route.id)<=0) continue
+      if(previous&&previous.route.target.localeCompare(route.target)<=0) continue
       eligible.set(route.row,{route,account})
     }
   }
   return [...eligible.values()].map(({route,account})=>{
-    const usedProviderInstanceIds=[...taken.values()]
-    if(!account.reused) usedProviderInstanceIds.push(route.id)
+    const usedProviderInstanceIds=[...new Set([...taken,account.key])].map(key=>'fp:'+key)
     const choice={
-      target:{driverKind:'codex',providerInstanceId:route.target,...request},
-      account:{...account.details,reused:account.reused,eligibleCount:pool.length},
+      target:{driverKind:driver,providerInstanceId:route.target,model:request.model,options:request.options},
+      account:{...account.details,fingerprint:account.key,reused:account.reused,eligibleCount:pool.length},
       usedProviderInstanceIds
     }
     return {...route.row,choice}
   })
-}
-
-function fingerprint(c) {
-  const email=c.auth?.email?.trim().toLowerCase()
-  const workspace=(c.auth?.workspaceId??c.auth?.profileId)?.trim()
-  const driver=c.driver?.trim().toLowerCase()
-  const plan=subscription(c.auth?.label)??c.auth?.label?.trim().toLowerCase()
-  if(!email||!workspace||!driver||!plan) return
-  return createHash('sha256').update(JSON.stringify([driver,email,workspace,plan])).digest('hex').slice(0,24)
-}
-
-export async function localAccountSnapshot(policy={}) {
-  const dir=join(process.env.T3CODE_HOME||join(homedir(),'.t3'),'caches')
-  let files
-  try { files=readdirSync(dir,{withFileTypes:true}) } catch { throw Error('account_cache_unavailable') }
-  const accounts=[]
-  for(const file of files) {
-    if(!file.isFile()||!file.name.endsWith('.json')) continue
-    try {
-      const c=JSON.parse(readFileSync(join(dir,file.name),'utf8'))
-      if(!c.driver||c.status!=='ready'||c.auth?.status!=='authenticated') continue
-      const id=fingerprint(c)
-      if(!id) continue
-      const windows=(c.usageLimits?.windows||[]).map(w=>({
-        id:w.id,kind:w.kind,windowDurationMins:w.windowDurationMins,
-        usedPercent:w.usedPercent,resetsAt:w.resetsAt
-      }))
-      accounts.push({fingerprint:id,driver:c.driver,providerInstanceId:c.instanceId,
-        plan:subscription(c.auth.label),windows,checkedAt:c.usageLimits?.checkedAt??null})
-    } catch {}
-  }
-  const unique=new Map()
-  for(const a of accounts) {
-    const prior=unique.get(a.fingerprint)
-    if(!prior||String(a.checkedAt)>String(prior.checkedAt)) unique.set(a.fingerprint,a)
-  }
-  return {source:'local_t3_cache',checkedAt:new Date().toISOString(),
-    accounts:[...unique.values()].map(({fingerprint,driver,providerInstanceId,plan,windows,checkedAt})=>
-      ({fingerprint,driver,providerInstanceId,plan,windows,checkedAt}))}
 }

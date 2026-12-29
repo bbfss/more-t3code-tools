@@ -1,11 +1,10 @@
 ---
 name: more-t3code-token
-description: "token 本机用量与额度速查。仅当用户单独发送 $more-t3code-token、/skill:more-t3code-token 或 /more-t3code-token，或单独选择 more-t3code-token 技能时使用。"
+description: 按本机 T3 渠道查看套餐、5 小时和每周剩余额度、重置时间及历史用量。
 ---
 
-只调用一次 more-t3-code 的 `token_usage`，参数 `{}`。禁止调用其他工具、读取文件、查询其他设备、登录、清理或委派。工具不可用或失败时只报告脱敏原因并停止。禁止输出密钥、账户名、路径或原始报错。
+用户单独发送 $more-t3code-token、/skill:more-t3code-token 或 /more-t3code-token 时，分别调用一次 More T3 的 `account_snapshot({})` 和 `token_usage({})`。两项可独立失败。只读本机，禁止登录、委派、读取凭据或查询其他设备。
 
-用简短中文回答，所有时间标明时区，毫秒时间戳按毫秒转换。
-- 本机用量：列出 archive 的 sessions、tokens、input、output、costUsd 和 lastCapture。说明是归档会话累计与估算费用，不是账单，不用输入输出之和重算总量。
-- 额度：按 limits 的 accountAlias 去重计账户数，统计流数。按 unit 分组，摘要列出成功样本的 value 范围及 observedMs 采样时间范围。仅用匿名编号，必要时列出对应 balance 和 resetMs。pp 只表示百分点，不推断已用或剩余比例，不跨流相加，不把旧样本当实时余额。
-- 异常：单列 failed 非零的流数，排除这些流后再计算成功样本范围。指出已过重置时间的样本、archiveError、limitsError、空结果或缺失字段。缺失值写未知，不能补零。
+先列渠道额度。按 account_snapshot 的 accounts 每个订阅一行，合并 providerInstanceIds 中的渠道别名。列出套餐 plan、5 小时和每周剩余百分比、各自重置时间与时区。用 windowDurationMins 识别 300 和 10080 分钟窗口，剩余百分比为 100 减 usedPercent。仅有周限额时注明。不同模型或额度池的窗口分开列。full 或 zeroSpendCap 表示已受限，blockedWindows 在重置前只对指定模型或额度池生效。以每项 checkedAt 标注采样时间，超过 15 分钟、已过重置时间、读数有误或缺失时标为未知。注明 unidentifiedCount 对应的未核实渠道数。不得显示 fingerprint、邮箱、工作区 ID、密钥、路径或原始报错。
+
+另列 token_usage 的归档会话数、tokens、input、output、估算费用 costUsd 及 lastCapture，毫秒时间戳按毫秒转换。归档累计不等于账单。limits 按匿名 accountAlias 和 unit 摘要列出成功样本范围及 observedMs。pp 仅表示百分点，不能据此推算剩余额度或与实时窗口相加。单列 failed 非零的流数及 archiveError、limitsError 等脱敏错误。缺失值写未知。

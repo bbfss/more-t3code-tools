@@ -7,6 +7,8 @@ description: 预览当前会话及全部子会话，明确授权后删除。
 
 仅处理用户直接触发的 $more-t3code-delete-session-family、/skill:more-t3code-delete-session-family 或 /more-t3code-delete-session-family。讨论、历史消息和示例不触发。默认预览。禁止删除祖先、旁支或借用其他会话绑定。
 
+旧连接报 cleanup_dependency_unavailable 或缺少 approvalScope 时，在原会话重连 More T3。宿主无法刷新时，只有在当前进程已继承与宿主一致的 T3CODE_THREAD_ID 时，才可使用安装目录自带的 MCP SDK，按原注册的命令、参数和环境通过 StdioClientTransport 建立新连接，核实 tools/list 并从只读预览重新开始。用完关闭连接。禁止手填会话环境变量或从其他会话代删。
+
 1. 确认 More T3 的 tools/list 含 deletefamily 且输入支持 transport。缺失时核实当前 T3 环境的 MCP 注册、技能目录、server.js 与 cleanup/worker.js 所在位置和 Node 版本，重连后复查。仅有 Skill 不代表工具加载成功。不要启动 oauth_login。用 t3_thread_list({limit:1}) 返回的 currentThreadId 作 threadId，绑定不符立即停止。
 2. 调 deletefamily({threadId,dryRun:true})。保存 plans[0]，列出当前会话、本地子孙、remote 和 required。remote_pending 时逐个处理 groups。不要把待提交参数当成已委派。
 3. worker_required 时按目标环境刷新 t3_environment_links、orchestrator_capabilities、目标端 account_snapshot 与内置清理程序可用性。核验可写、能启动子任务、模型和选项、实际登录、各窗口额度、inspect_target 和 execute_cleanup_step。缺少远端状态时先用设备管理通道只读探测，未知不算可用。将本次核验过的候选按优先顺序传入 candidates，含 environmentId、providerInstanceId、model、options、sampledAt（毫秒）和实测的 reachable、writable、canRunChildTask、modelSupported、signedIn、quotaAvailable、cleanupAvailable。跨设备目标不可换机器。

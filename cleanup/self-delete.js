@@ -56,7 +56,7 @@ function launchDetachedCliProcess(
       "$ErrorActionPreference = 'Stop'",
       `$cmd = ${literal(cmdLine)}`,
       `$cwd = ${literal(safeCwd)}`,
-      "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]0x08000000 }",
+      "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
       "$res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $cwd; ProcessStartupInformation = $startup }",
       `if ($null -eq $res -or $res.ReturnValue -ne 0) { exit 1 }`,
       `Write-Output $res.ProcessId`,

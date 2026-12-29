@@ -194,7 +194,7 @@ test("spawnDetachedSelfDelete supports win32 WMI launcher and runDetachedWorker 
           assert(script.includes("O''Brien $demo\\worker.js"));
           assert(script.includes("Win32_ProcessStartup"));
           assert(script.includes("ShowWindow = [uint16]0"));
-          assert(script.includes("CreateFlags = [uint32]0x08000000"));
+          assert(!script.includes("CreateFlags"));
           assert(script.includes("ProcessStartupInformation = $startup"));
           return { status: 0, stdout: "51515\r\n" };
         },

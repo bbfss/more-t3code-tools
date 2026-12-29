@@ -1,6 +1,6 @@
 # More T3 Code Tools
 
-在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.0 包含 9 条命令和 10 个 MCP 工具。
+在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.1 包含 9 条命令和 10 个 MCP 工具。
 
 ## 直接安装
 
@@ -30,6 +30,7 @@ node install.js --apply
 - 默认写入当前用户的 `~/.agents/skills`。Claude 和 Antigravity 分别加 `--client claude` 和 `--client antigravity`。可用 `--skills-dir` 指定 T3 当前助手实际使用的技能目录。相同内容会跳过，发现同名不同内容时整批停止。
 - 在 T3 中让助手用 `t3_mcp_servers_read` 核对现有服务，再将安装器输出的注册参数交给 `t3_mcp_server_update`。注册名为 `more-t3-code`，命令和服务路径由本机生成。切勿将当前会话 ID 写成固定值。
 - 升级先备份旧安装和本机配置，在独立目录验证新版。只替换确认来自本项目且没有本地定制的旧技能，保留第三方同名技能、项目权限与自定义设置。新会话验收通过后再停用旧目录。
+- 升级后原会话出现 `cleanup_dependency_unavailable` 时，先在原会话重连 More T3，再用只读预览确认绑定。新会话只能预览它自己的会话树。
 - 自定义 T3 数据目录使用 `T3CODE_HOME`，CLI 不在 PATH 时用 `T3CODE_CLI_PATH` 指定绝对路径。每台发起委派或提供本机账号快照、清理能力的设备分别安装。普通 T3 设备链接和权限继续由用户管理。
 
 ## 使用入口

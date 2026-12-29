@@ -47,7 +47,7 @@ function instances(ids,withWorkspaces) {
 function identity(c) {
   const {email,workspaceId}=c?.auth??{}
   if(typeof email==='string'&&email.trim()&&typeof workspaceId==='string'&&workspaceId.trim())
-    return JSON.stringify([email.trim().toLowerCase(),workspaceId])
+    return JSON.stringify([email.trim().toLowerCase(),workspaceId.trim()])
 }
 
 function subscription(label='') {
@@ -155,30 +155,58 @@ export function accountCandidates(rows,config,localId,context,used,now,accounts)
   if(policy.magpiePath&&!accounts) throw Error(unavailable)
   const ids=new Set([...used,...pairs.map(p=>p.id)])
   const {records,workspaces}=instances(ids,!!accounts)
-  const taken=new Set(used.map(id=>identity(records.get(id))))
-  if(taken.has(undefined)) throw Error('unknown_used_instance')
-  const pool=[]
-  let unknown=false,full=false
+  const taken=new Map()
+  for(const id of used) {
+    const key=identity(records.get(id))
+    if(!key) throw Error('unknown_used_instance')
+    if(!taken.has(key)) taken.set(key,id)
+  }
+  // Each subscription has one quota, even when several machines or aliases expose it.
+  const groups=new Map()
   for(const pair of pairs) {
     const c=records.get(pair.id),key=identity(c)
     if(!key||c.enabled!==true||c.installed!==true||c.status!=='ready'||c.auth.status!=='authenticated'||
       !Array.isArray(c.models)||!c.models.some(m=>m?.slug===request.model)) continue
-    const quota=rank(c,accounts,policy,now,workspaces.get(subscriptionKey(c)))
+    if(!groups.has(key)) groups.set(key,{routes:[],ids:new Set()})
+    const group=groups.get(key)
+    group.routes.push(pair)
+    group.ids.add(pair.id)
+  }
+  const pool=[]
+  let unknown=false,full=false
+  for(const [key,group] of groups) {
+    let quota
+    for(const id of group.ids) {
+      const c=records.get(id)
+      const sample=rank(c,accounts,policy,now,workspaces.get(subscriptionKey(c)))
+      if(!sample) continue
+      if(sample.full) {quota=sample;break}
+      if(!quota||Date.parse(sample.details.checkedAt)>Date.parse(quota.details.checkedAt)) quota=sample
+    }
     if(!quota) {unknown=true;continue}
     if(quota.full) {full=true;continue}
-    pool.push({...pair,...quota,reused:taken.has(key)})
+    pool.push({...quota,routes:group.routes,reused:taken.has(key)})
   }
   if(!pool.length) throw Error(unknown?unavailable:full?'quota_exhausted':'account_unavailable')
   const compare=(a,b)=>Number(a.reused)-Number(b.reused)||a.tier-b.tier||(a.at===b.at?0:a.at-b.at)
-  pool.sort((a,b)=>compare(a,b)||Number(used.includes(a.id))-Number(used.includes(b.id))||a.id.localeCompare(b.id))
-  // Keep equally preferred accounts on different devices for the machine ranking.
+  pool.sort(compare)
   const eligible=new Map()
-  for(const p of pool) {
-    if(compare(p,pool[0])) break
-    if(eligible.has(p.row)) continue
-    const choice={target:{driverKind:'codex',providerInstanceId:p.target,...request},
-      account:{...p.details,reused:p.reused},usedProviderInstanceIds:[...new Set([...used,p.id])]}
-    eligible.set(p.row,{...p.row,choice})
+  for(const account of pool) {
+    if(compare(account,pool[0])) break
+    for(const route of account.routes) {
+      const previous=eligible.get(route.row)
+      if(previous&&previous.route.id.localeCompare(route.id)<=0) continue
+      eligible.set(route.row,{route,account})
+    }
   }
-  return [...eligible.values()]
+  return [...eligible.values()].map(({route,account})=>{
+    const usedProviderInstanceIds=[...taken.values()]
+    if(!account.reused) usedProviderInstanceIds.push(route.id)
+    const choice={
+      target:{driverKind:'codex',providerInstanceId:route.target,...request},
+      account:{...account.details,reused:account.reused,eligibleCount:pool.length},
+      usedProviderInstanceIds
+    }
+    return {...route.row,choice}
+  })
 }

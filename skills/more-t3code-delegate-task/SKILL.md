@@ -13,7 +13,7 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 Codex 使用设备配置的账号模式。自动模式保留 context.account、accountMode、每台设备的 providerInstanceIds 及原始模型和选项。每个候选必须支持子任务、指定模型、选项和必要的跨渠道权限。用户指定渠道时在采集前传 overrides.providerInstanceId，原样保留采集结果。指定继承时在采集选项与请求中都传 accountMode="inherit"。无法核验、额度不足或映射缺失时说明原因，不换成继承模式。其他驱动沿用原渠道。
 
-用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
+用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 是按登录账号和订阅工作区去重的可用账号数。同一订阅可通过多台设备执行，额度只算一次。若 account.reused 为真，标明本批复用。其他数据从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
 
 只预览时用 `auto_delegate({task,context,dryRun:true})` 并停止。实际委派时生成唯一 clientRequestId，传入 task、context、clientRequestId 和 dryRun:false。同批并行任务逐个准备，向下一次调用传入上一份结果中的 usedProviderInstanceIds。用户要求按先前推荐执行时，附上 expectedTarget=preview.target。selection_changed 表示尚未提交，展示新推荐并保留原限制。不要改用其他桥接方式。
 

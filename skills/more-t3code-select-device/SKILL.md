@@ -11,6 +11,6 @@ description: 同时推荐设备和账号，显示套餐、5 小时及每周剩�
 
 Codex 使用设备配置的账号模式。自动模式保留 context.account、accountMode、每台设备的 providerInstanceIds 及原始模型和选项。每个候选必须支持子任务、指定模型、选项和必要的跨渠道权限。用户指定渠道时在采集前传 overrides.providerInstanceId，原样保留采集结果。指定继承时在采集选项与请求中都传 accountMode="inherit"。无法核验、额度不足或映射缺失时说明原因，不换成继承模式。其他驱动沿用原渠道。
 
-用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
+用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 是按登录账号和订阅工作区去重的可用账号数。同一订阅可通过多台设备执行，额度只算一次。若 account.reused 为真，标明本批复用。其他数据从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
 
 只调用 `auto_delegate({task,context,dryRun:true})` 获取联合推荐。未提供任务时用“只读选机选账号预览”。保留 preview.target 供后续按预览委派，注明有效期。select_device({rows}) 仅用于已有机器快照排序。禁止提交任务、唤醒设备、委派探测、登录或兑换重置卡。

@@ -106,7 +106,7 @@ node install.js --apply
 
 - 远端映射必须指向同一订阅和工作区。相同名字不能证明账号相同。只把已核验的映射保存在本机。若只用本机，无需 instanceMap。
 - 可选的 magpiePath 是本机 Magpie 可执行文件的绝对路径。配置后，每次通过 `magpie accounts codex --json` 读取额度，按 T3 登录身份、套餐和工作区匹配。没有配置时使用 T3 本地额度缓存。数据默认 15 分钟内有效。登录失效、额度用尽、读数不完整或存在歧义时淘汰相应渠道。不会自动兑换重置卡。
-- 先过滤设备、项目、模型和权限，再优先使用本批未用过的订阅。额度在 2 小时内重置或重置卡在 48 小时内过期时优先选时间最近的，其次选有 5 小时窗口的订阅，然后选其余订阅。同优先级按设备资源排序。并行任务把上一份结果的 `usedProviderInstanceIds` 传给下一次调用。
+- 先过滤设备、项目、模型和权限，再优先使用本批未用过的订阅。额度在 2 小时内重置或重置卡在 48 小时内过期时优先选时间最近的，其次选有 5 小时窗口的订阅，然后选其余订阅。同优先级按设备资源排序。同一登录账号和工作区在多台设备、多个渠道上只计一次额度。不同工作区保留独立额度。account.eligibleCount 为去重后的合格订阅数。所有合格订阅都已使用时，用 account.reused 标明复用。并行任务把上一份结果的 `usedProviderInstanceIds` 传给下一次调用。
 - 预览与派发准备均返回 `environmentId`、`target.providerInstanceId`、`account.plan`、剩余额度 `account.windows` 和选择依据。缺失的套餐不猜测。要执行先前预览，带上 `expectedTarget: preview.target`。重新采样后若目标发生变化，返回 `selection_changed`，不提供委派参数。
 - 指定设备时在采集选项及调用中同时传 environmentId。用户指定渠道时在采集前传 overrides.providerInstanceId，指定继承时用 accountMode="inherit"。这两种方式不自动选账号。原生采集保留模型和选项。桥接模式不支持自动选账号。
 

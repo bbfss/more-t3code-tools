@@ -593,3 +593,31 @@ test('Magpie configuration does not fall back to the cached allowance when the C
   assert.equal(result.error,'quota_unavailable_refresh_and_recollect')
   assert(!result.next)
 })
+
+test('one subscription across machines and aliases keeps all devices but only one allowance',async t=>{
+  const {state,config,save,window,collect,choose}=combinedFixture(t)
+  const auth={email:'PRIVATE@example.invalid',workspaceId:'aaaaaaaa-workspace',
+    label:'ChatGPT Business Subscription',status:'authenticated'}
+  save('alias',[window(300,20,1),window(10080,8)],{auth})
+  // The other machine names the same subscription differently.
+  config.mini.instanceMap={alias:'east',b:'west'}
+  const context=await collect()
+  const pick=choose(context)
+  assert.equal(pick.account.eligibleCount,2)
+  assert.equal(pick.target.providerInstanceId,'east')
+  assert.equal(pick.environmentId,'mini')
+  const another=choose(context,undefined,{usedProviderInstanceIds:pick.usedProviderInstanceIds})
+  assert.equal(another.target.providerInstanceId,'west')
+  assert.equal(another.account.reused,false)
+  const repeated=choose(context,undefined,{usedProviderInstanceIds:['a','alias','b']})
+  assert.equal(repeated.account.reused,true)
+  assert.equal(repeated.usedProviderInstanceIds.length,2)
+  state.machines.mini.cpuUsedPercent=99
+  const local=choose(await collect())
+  assert.equal(local.environmentId,'desk')
+  assert.equal(local.target.providerInstanceId,'a')
+  save('alias',[window(300,100),window(10080,15)],{auth})
+  const only=choose(context)
+  assert.equal(only.target.providerInstanceId,'west')
+  assert.equal(only.account.eligibleCount,1)
+})

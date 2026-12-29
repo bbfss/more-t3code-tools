@@ -1,4 +1,4 @@
-import {readQuotas} from './accounts.js'
+import {localAccountSnapshot,readQuotas} from './accounts.js'
 import {login} from './oauth.js'
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -129,6 +129,9 @@ if(process.argv[2]==='--peer') {
     return {status:'starting_or_pending',next:'oauth_status'}
   },false)
   tool('token_usage','Local TokenMonitor archive totals and latest quota samples. pp is percentage points. No account names.',{},()=>tokens())
+  tool('account_snapshot','Read all local T3 provider accounts and quota windows without exposing email, workspace IDs, passwords, tokens or cookies. Use once per device for cross-device account deduplication.',{},
+    async()=>localAccountSnapshot(config?.[await identity(true)]?.accounts??{}))
+
   tool('devices','Check live T3 CLI link status and project mapping. No browser login.',{},
     async()=>discoverDevices(await identity(true),config))
   tool('device_load','CPU, memory, free disk and top processes by RSS. Local by default. all includes linked devices. An explicit device limits the request.',

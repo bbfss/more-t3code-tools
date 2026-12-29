@@ -14,3 +14,5 @@ Codex 使用设备配置的账号模式。自动模式保留 context.account、a
 用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 是按登录账号和订阅工作区去重的可用账号数。同一订阅可通过多台设备执行，额度只算一次。若 account.reused 为真，标明本批复用。其他数据从 account.windows 中读取 300 和 10080 分钟两个窗口的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”，缺失的数据标为未知。不要输出邮箱、工作区标识、登录信息或原始账号数据。
 
 只调用 `auto_delegate({task,context,dryRun:true})` 获取联合推荐。未提供任务时用“只读选机选账号预览”。保留 preview.target 供后续按预览委派，注明有效期。select_device({rows}) 仅用于已有机器快照排序。禁止提交任务、唤醒设备、委派探测、登录或兑换重置卡。
+
+每台候选设备的账号身份必须通过该设备上的 More T3 account_snapshot 只读探针获得。探针只返回本地生成的匿名 fingerprint、driver、plan 和额度窗口，不返回邮箱、工作区、密码、Cookie 或 Token。跨设备先按 fingerprint 去重，无法取得或无法匹配 fingerprint 时标记“身份未核实”，保留独立额度，不猜测为同一账号。

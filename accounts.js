@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process'
 import {readdirSync,readFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join,isAbsolute} from 'node:path'
+import {createHash} from 'node:crypto'
 import {isDeepStrictEqual,promisify} from 'node:util'
 
 const hour=3600000
@@ -209,4 +210,43 @@ export function accountCandidates(rows,config,localId,context,used,now,accounts)
     }
     return {...route.row,choice}
   })
+}
+
+function fingerprint(c) {
+  const email=c.auth?.email?.trim().toLowerCase()
+  const workspace=(c.auth?.workspaceId??c.auth?.profileId)?.trim()
+  const driver=c.driver?.trim().toLowerCase()
+  const plan=subscription(c.auth?.label)??c.auth?.label?.trim().toLowerCase()
+  if(!email||!workspace||!driver||!plan) return
+  return createHash('sha256').update(JSON.stringify([driver,email,workspace,plan])).digest('hex').slice(0,24)
+}
+
+export async function localAccountSnapshot(policy={}) {
+  const dir=join(process.env.T3CODE_HOME||join(homedir(),'.t3'),'caches')
+  let files
+  try { files=readdirSync(dir,{withFileTypes:true}) } catch { throw Error('account_cache_unavailable') }
+  const accounts=[]
+  for(const file of files) {
+    if(!file.isFile()||!file.name.endsWith('.json')) continue
+    try {
+      const c=JSON.parse(readFileSync(join(dir,file.name),'utf8'))
+      if(!c.driver||c.status!=='ready'||c.auth?.status!=='authenticated') continue
+      const id=fingerprint(c)
+      if(!id) continue
+      const windows=(c.usageLimits?.windows||[]).map(w=>({
+        id:w.id,kind:w.kind,windowDurationMins:w.windowDurationMins,
+        usedPercent:w.usedPercent,resetsAt:w.resetsAt
+      }))
+      accounts.push({fingerprint:id,driver:c.driver,providerInstanceId:c.instanceId,
+        plan:subscription(c.auth.label),windows,checkedAt:c.usageLimits?.checkedAt??null})
+    } catch {}
+  }
+  const unique=new Map()
+  for(const a of accounts) {
+    const prior=unique.get(a.fingerprint)
+    if(!prior||String(a.checkedAt)>String(prior.checkedAt)) unique.set(a.fingerprint,a)
+  }
+  return {source:'local_t3_cache',checkedAt:new Date().toISOString(),
+    accounts:[...unique.values()].map(({fingerprint,driver,plan,windows,checkedAt})=>
+      ({fingerprint,driver,plan,windows,checkedAt}))}
 }

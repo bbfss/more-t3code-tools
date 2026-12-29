@@ -621,3 +621,35 @@ test('one subscription across machines and aliases keeps all devices but only on
   assert.equal(only.target.providerInstanceId,'west')
   assert.equal(only.account.eligibleCount,1)
 })
+
+test('account_snapshot returns local anonymous subscription identities only',async t=>{
+  const dir=scratch(t),old=process.env.T3CODE_HOME
+  process.env.T3CODE_HOME=dir
+  t.after(()=>{if(old===undefined)delete process.env.T3CODE_HOME;else process.env.T3CODE_HOME=old})
+  mkdirSync(join(dir,'caches'))
+  writeFileSync(join(dir,'caches','codex-a.json'),JSON.stringify({
+    driver:'codex',instanceId:'codex-a',status:'ready',auth:{status:'authenticated',
+      email:'Private@Example.invalid',workspaceId:'team-a',label:'ChatGPT Business Subscription'},
+    usageLimits:{checkedAt:new Date().toISOString(),windows:[{id:'session',kind:'session',
+      windowDurationMins:300,usedPercent:20,resetsAt:new Date(Date.now()+3600000).toISOString()}]}
+  }))
+  const {localAccountSnapshot}=await import('./accounts.js')
+  writeFileSync(join(dir,'caches','codex-a-alias.json'),JSON.stringify({
+    driver:'codex',instanceId:'codex-a-alias',status:'ready',auth:{status:'authenticated',
+      email:'PRIVATE@example.invalid',workspaceId:'team-a',label:'ChatGPT Business Subscription'},
+    usageLimits:{checkedAt:new Date(Date.now()+1000).toISOString(),windows:[]}
+  }))
+  writeFileSync(join(dir,'caches','antigravity-a.json'),JSON.stringify({
+    driver:'antigravity',instanceId:'antigravity-a',status:'ready',auth:{status:'authenticated',
+      email:'PRIVATE@example.invalid',profileId:'gemini-a',label:'Gemini Team'},
+    usageLimits:{checkedAt:new Date().toISOString(),windows:[]}
+  }))
+  const result=await localAccountSnapshot()
+  assert.equal(result.source,'local_t3_cache')
+  assert.equal(result.accounts.length,2)
+  assert(result.accounts.some(a=>a.driver==='antigravity'))
+  assert.match(result.accounts[0].fingerprint,/^[a-f0-9]{24}$/)
+  assert.equal(result.accounts.find(a=>a.driver==='codex').plan,'team')
+  assert(!JSON.stringify(result).includes('Private@Example'))
+  assert(!JSON.stringify(result).includes('team-a'))
+})

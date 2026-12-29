@@ -62,7 +62,7 @@ test('stdio discovery and fail closed',async()=>{
   const c=new Client({name:'test',version:'1'})
   await c.connect(new StdioClientTransport({command:process.execPath,args:['server.js'],env:{...process.env,T3_MCP_URL:'https://invalid.invalid/',T3CODE_THREAD_ID:''}}))
   try {
-    assert.equal((await c.listTools()).tools.length,9)
+    assert.equal((await c.listTools()).tools.length,10)
     for(const [name,args] of [['auto_delegate',{task:'test'}],['deletefamily',{threadId:'other'}]])
       assert.equal((await c.callTool({name,arguments:args})).isError,true)
   } finally {await c.close()}

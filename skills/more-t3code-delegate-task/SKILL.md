@@ -18,3 +18,5 @@ Codex 使用设备配置的账号模式。自动模式保留 context.account、a
 只预览时用 `auto_delegate({task,context,dryRun:true})` 并停止。实际委派时生成唯一 clientRequestId，传入 task、context、clientRequestId 和 dryRun:false。同批并行任务逐个准备，向下一次调用传入上一份结果中的 usedProviderInstanceIds。用户要求按先前推荐执行时，附上 expectedTarget=preview.target。selection_changed 表示尚未提交，展示新推荐并保留原限制。不要改用其他桥接方式。
 
 仅当返回 native_dispatch_required 且 submitted=false 时，核对 next.tool 为 delegate_task、next.arguments 的任务、权限、clientRequestId、target、mode="async" 和 isolation="shared"。在 expiresAt 前原样调用原生 delegate_task 一次。过期且尚未提交才重新采样并重新准备。收到真实 taskId 才报告已提交，starting 不代表已经运行。提交结果不明时保留请求号核查，禁止重试或改用 thread start。
+
+每台候选设备的账号身份必须通过该设备上的 More T3 account_snapshot 只读探针获得。探针只返回本地生成的匿名 fingerprint、driver、plan 和额度窗口，不返回邮箱、工作区、密码、Cookie 或 Token。跨设备先按 fingerprint 去重，无法取得或无法匹配 fingerprint 时标记“身份未核实”，保留独立额度，不猜测为同一账号。

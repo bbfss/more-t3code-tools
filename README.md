@@ -125,3 +125,7 @@ node install.js --apply
 ## 本地验证
 
 在包根目录运行 `npm test` 做隔离测试，`node verify-release.js` 检查服务、技能与本机指标，`node smoke.js` 做只读联调。后两者不提交任务、不登录、不清理会话。实际远端权限、项目内容和模型可用性仍须在相应环境核验。
+
+## 账号去重与隐私
+
+More T3 通过 account_snapshot 在每台设备本地读取全部 T3 Provider 记录。设备只返回本地生成的匿名 fingerprint、渠道类型、套餐和额度窗口。主设备按 fingerprint 去重，不传邮箱、密码、Cookie 或 Token。远端身份无法核实时保留为独立账号，不把相同渠道名当成同一账号。

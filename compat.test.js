@@ -441,3 +441,155 @@ test('zero weight, lost permissions and a missing explicit config file cannot si
   assert.equal((await call('devices')).error,'invalid_configuration')
   assert(!existsSync(file))
 })
+
+function combinedFixture(t) {
+  const dir=scratch(t),home=process.env.T3CODE_HOME
+  process.env.T3CODE_HOME=dir
+  t.after(()=>{if(home===undefined) delete process.env.T3CODE_HOME;else process.env.T3CODE_HOME=home})
+  mkdirSync(join(dir,'caches'))
+  const config={desk:{accounts:{mode:'auto'}},mini:{instanceMap:{a:'east',b:'west'}}}
+  const codex=id=>({...cap,driverKind:'codex',providerInstanceId:id})
+  const f=fixture({config,members:['desk','mini'],change:s=>{
+    s.source.providers=[codex('demo')]
+    s.providers.desk=['a','b'].map(codex)
+    s.providers.mini=['east','west'].map(codex)
+  }})
+  const date=ms=>new Date(Date.now()+ms).toISOString()
+  const window=(minutes,used,until=24)=>({windowDurationMins:minutes,usedPercent:used,resetsAt:date(until*3600000)})
+  const save=(id,windows,extra={})=>writeFileSync(join(dir,'caches',id+'.json'),JSON.stringify({
+    driver:'codex',instanceId:id,enabled:true,installed:true,status:'ready',
+    auth:{status:'authenticated',email:'private@example.invalid',workspaceId:id.repeat(8)+'-workspace',
+      label:'ChatGPT Business Subscription'},models:[{slug:'tiny'}],
+    usageLimits:{checkedAt:date(-1000),windows},...extra
+  }))
+  save('a',[window(300,94,1),window(10080,65)])
+  save('b',[window(300,25,4),window(10080,36)])
+  const quote=(id,short,weekly=36)=>({agent:'codex',plan:'team',readAt:date(-500),
+    user:'private@example.invalid · Team'+(id==='a'?'':' · '+id.repeat(8)),
+    windows:[{name:'5 hours',used:short,remaining:100-short,resetsAt:date(3600000)},
+      {name:'7 days',used:weekly,remaining:100-weekly,resetsAt:date(86400000)}]})
+  const collect=(environmentId,overrides={})=>collectContext(f.tools,overrides,{delegate:true,environmentId})
+  const choose=(context,accounts,params={})=>prepare(config,'desk',f.inventory,{context,...params},Date.now(),accounts)
+  return {...f,config,dir,save,window,quote,collect,choose,date}
+}
+
+test('recommendation pairs device and mapped account and keeps the exact target for dispatch',async t=>{
+  const {collect,choose,quote,tools}=combinedFixture(t)
+  const context=await collect(undefined,{options:{speed:false}})
+  const quotas=[quote('a',100),quote('b',84,13)]
+  assert.equal(context.accountMode,'auto')
+  const preview=choose(context,quotas)
+  assert.equal(preview.status,'preview')
+  assert.deepEqual(preview.target,{environmentId:'mini',projectId:'p-mini',providerInstanceId:'west',
+    driverKind:'codex',model:'tiny',options:{speed:false}})
+  assert.equal(preview.account.plan,'team')
+  assert.equal(preview.account.source,'magpie')
+  assert.deepEqual(preview.account.windows.map(w=>w.remainingPercent),[16,87])
+  assert(!JSON.stringify(preview).includes('private@'))
+  const actual=choose(context,quotas,{...task,expectedTarget:preview.target})
+  assert.deepEqual(actual.next.arguments.target,preview.target)
+  assert.equal(actual.submitted,false)
+  const changed=choose(context,[quote('a',3),quote('b',84,100)],{...task,expectedTarget:preview.target})
+  assert.equal(changed.status,'selection_changed')
+  assert(!changed.next)
+  assert.equal(choose(await collect('desk'),quotas).target.providerInstanceId,'b')
+  assert.deepEqual(choose(await collect('desk',{providerInstanceId:'a'})).target,
+    {model:'tiny',options:{speed:'fast'},providerInstanceId:'a'})
+  assert.equal((await collectContext(tools)).accountMode,'inherit')
+})
+
+test('unknown, incomplete, expired and exhausted subscriptions cannot silently fall back',async t=>{
+  const {collect,choose,quote,config,date,save,window}=combinedFixture(t)
+  const context=await collect('mini')
+  const a=quote('a',40),b=quote('b',40)
+  for(const rows of [[a],[a,a],[{...a,windows:a.windows.slice(0,1)},quote('b',100)],
+    [{...a,readAt:date(-3600000)},quote('b',100)],[{...a,error:'expired'},quote('b',100)]])
+    assert.throws(()=>choose(context,rows),/quota_unavailable/)
+  assert.throws(()=>choose(context,[quote('a',100),quote('b',50,100)]),/quota_exhausted/)
+  save('a',[window(300,100),window(10080,50)])
+  assert.equal(choose(context,[a,b]).target.providerInstanceId,'west')
+  config.desk.accounts.magpiePath='missing'
+  assert.throws(()=>choose(context),/quota_unavailable/)
+  config.mini.instanceMap={}
+  assert.throws(()=>choose(context,[a,b]),/account_mapping/)
+})
+
+test('filters capabilities and ranks subscription reset time before device score, spreading parallel work',async t=>{
+  const {collect,choose,save,window,state,config}=combinedFixture(t)
+  state.providers.mini=[state.providers.mini[1]]
+  const context=await collect()
+  const first=choose(context)
+  assert.equal(first.target.providerInstanceId,'a')
+  assert.equal(first.environmentId,'desk')
+  const next=choose(context,undefined,{usedProviderInstanceIds:first.usedProviderInstanceIds})
+  assert.equal(next.target.providerInstanceId,'west')
+  assert.equal(next.environmentId,'mini')
+  assert.equal(next.account.reused,false)
+  save('a',[window(300,50)])
+  assert.equal(choose(context).target.providerInstanceId,'west')
+  state.providers.mini[0].canRunCrossProviderChildTask=false
+  assert.equal(choose(await collect()).environmentId,'desk')
+  delete config.mini.instanceMap
+  assert.throws(()=>choose(context,undefined,{environmentId:'mini'}),/account_mapping/)
+})
+
+test('stdio supports automatic account selection, target pin and no dispatch on quota errors',async t=>{
+  const {dir,config,collect,save,window}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const path=join(dir,'config.json')
+  writeFileSync(path,JSON.stringify(config))
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path})
+  assert.equal((await call('devices')).accountMode,'auto')
+  const context=await collect('desk')
+  const preview=await call('auto_delegate',{task:'preview',context})
+  assert.equal(preview.target.providerInstanceId,'a')
+  const result=await call('auto_delegate',{...task,context,expectedTarget:preview.target})
+  assert.deepEqual(result.next.arguments.target,preview.target)
+  save('a',[window(300,100),window(10080,66)])
+  const changed=await call('auto_delegate',{...task,context,expectedTarget:preview.target})
+  assert.equal(changed.status,'selection_changed')
+  assert(!changed.next)
+  save('b',[window(300,20),window(10080,100)])
+  assert.equal((await call('auto_delegate',{...task,context})).error,'quota_exhausted')
+})
+
+test('an ineligible unmapped workspace cannot lend its quota to a sibling',async t=>{
+  const {state,collect,config,quote,choose}=combinedFixture(t)
+  // Only b can run the model. The unsuffixed quote belongs to a.
+  state.providers.desk[0].models=[]
+  delete config.mini.instanceMap.a
+  const context=await collect('desk')
+  assert.deepEqual(context.rows[0].providerInstanceIds,['b'])
+  assert.throws(()=>choose(context,[quote('a',5)]),/quota_unavailable/)
+  const confirmed=choose(context,[quote('a',5),quote('b',88)])
+  assert.equal(confirmed.target.providerInstanceId,'b')
+  assert.equal(confirmed.account.windows[0].remainingPercent,12)
+})
+
+test('personal weekly-only subscription stays distinct from a team under the same login',async t=>{
+  const {collect,choose,quote,save,window}=combinedFixture(t)
+  const context=await collect('desk')
+  save('a',[window(10080,32)],{auth:{status:'authenticated',email:'private@example.invalid',
+    workspaceId:'personal',label:'ChatGPT Pro 100 Subscription'}})
+  const pro={...quote('a',0),user:'private@example.invalid',plan:'prolite',
+    windows:[quote('a',0,32).windows[1]]}
+  const candidate=choose(context,[pro,quote('b',100)])
+  assert.equal(candidate.target.providerInstanceId,'a')
+  assert.equal(candidate.account.plan,'prolite')
+  assert.deepEqual(candidate.account.windows.map(w=>[w.windowDurationMins,w.remainingPercent]),[[10080,68]])
+  assert.equal(choose(context,[pro,quote('b',10)]).target.providerInstanceId,'b')
+})
+
+test('Magpie configuration does not fall back to the cached allowance when the CLI is unavailable',async t=>{
+  const {dir,config,collect}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  config.desk.accounts.magpiePath=join(dir,'missing-magpie')
+  const path=join(dir,'config.json')
+  writeFileSync(path,JSON.stringify(config))
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path})
+  const result=await call('auto_delegate',{...task,context:await collect('desk')})
+  assert.equal(result.error,'quota_unavailable_refresh_and_recollect')
+  assert(!result.next)
+})

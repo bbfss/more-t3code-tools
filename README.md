@@ -73,7 +73,7 @@ node install.js --apply
 | `$more-t3code-device-load` | 查 CPU、内存、磁盘和压力，缺少进程时仍可展示整机指标。 |
 | `$more-t3code-list-processes` | 查看 RSS 前 5 项，可指定 1–30。无 SSH 时仅按明确请求准备一次只读原生采样，提交后消耗模型调用。 |
 | `$more-t3code-token` | 只读本机 Token Monitor。按匿名账户和流展示，历史累计不等于账单，pp 表示百分点。未安装或无权读取时报告不可用。 |
-| `$more-t3code-select-device` | 只预览，例 `$more-t3code-select-device 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
+| `$more-t3code-select-device` | 同时预览设备和账号，不派发。例 `$more-t3code-select-device 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
 | `$more-t3code-delegate-task` | 例 `$more-t3code-delegate-task 在工作站 B 检查当前项目测试并返回证据`。可指定仅预览。禁止自动重派或切换账号。 |
 | `$more-t3code-delete-session-family` | 默认只预览当前会话树。需要可选清理模块和当前会话绑定，实际删除必须另行明确授权。 |
 
@@ -93,9 +93,22 @@ node install.js --apply
 
 设备映射只保存在本机。勿把实际配置放入待分享的代码包。T3 链接不赋予 SSH 权限，也不保证文件、未提交改动和附件已同步。每次委派前核实目标所需输入、工具和权限。
 
-## 选机和降级
+## 同时选择设备和账号
 
-在 T3 宿主工具环境运行 `collectContext(tools, overrides, {environmentId})`。不指定设备可省略第三个参数，默认设置可传空对象。先从无参数 `orchestrator_capabilities` 读取发起会话的渠道实例、模型和设置，再核对对应设备的模型与选项。无法核验则保留负载展示。只有用户明确指定时才传 `driverKind`、`providerInstanceId`、`model` 或 `options`，不要在采样后改写。渠道实例 ID 相同不能证明两台设备登录的是同一账号，账号归属和可用额度须由用户自己确认。
+在宿主运行 `collectContext(tools, overrides, {delegate:true})`，将返回的 context 传给 `auto_delegate`。看板、选机预览和原生委派使用同一条路径。只比较机器快照时使用 `select_device`。默认沿用当前渠道。要为 Codex 自动选账号，在本机配置中启用 `accounts.mode`。以下使用虚构的环境和渠道标识。
+
+```json
+{
+  "source-environment-id": {"accounts": {"mode": "auto", "magpiePath": "/path/to/magpie"}},
+  "other-environment-id": {"instanceMap": {"local-provider": "remote-provider"}}
+}
+```
+
+- 远端映射必须指向同一订阅和工作区。相同名字不能证明账号相同。只把已核验的映射保存在本机。若只用本机，无需 instanceMap。
+- 可选的 magpiePath 是本机 Magpie 可执行文件的绝对路径。配置后，每次通过 `magpie accounts codex --json` 读取额度，按 T3 登录身份、套餐和工作区匹配。没有配置时使用 T3 本地额度缓存。数据默认 15 分钟内有效。登录失效、额度用尽、读数不完整或存在歧义时淘汰相应渠道。不会自动兑换重置卡。
+- 先过滤设备、项目、模型和权限，再优先使用本批未用过的订阅。额度在 2 小时内重置或重置卡在 48 小时内过期时优先选时间最近的，其次选有 5 小时窗口的订阅，然后选其余订阅。同优先级按设备资源排序。并行任务把上一份结果的 `usedProviderInstanceIds` 传给下一次调用。
+- 预览与派发准备均返回 `environmentId`、`target.providerInstanceId`、`account.plan`、剩余额度 `account.windows` 和选择依据。缺失的套餐不猜测。要执行先前预览，带上 `expectedTarget: preview.target`。重新采样后若目标发生变化，返回 `selection_changed`，不提供委派参数。
+- 指定设备时在采集选项及调用中同时传 environmentId。用户指定渠道时在采集前传 overrides.providerInstanceId，指定继承时用 accountMode="inherit"。这两种方式不自动选账号。原生采集保留模型和选项。桥接模式不支持自动选账号。
 
 `device_load({all:true,context})` 合并当前设备、已链接设备和已配置设备。指定 `environmentId` 只查该设备。`partial`、`processError` 或缺失指标表示覆盖不全。可选 `TOKEN_MONITOR_DIR` 指向本机 Token Monitor 目录。负载和进程的采样时间分别报告。
 

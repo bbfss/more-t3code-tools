@@ -2,6 +2,8 @@
 import {join} from 'node:path'
 import {existsSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
+import {isDeepStrictEqual} from 'node:util'
+import {accountCandidates} from './accounts.js'
 import {makeTarget,select} from './route.js'
 import {linkedStatus,writable} from './skills/more-t3code-dashboard/context.js'
 
@@ -37,7 +39,8 @@ export function discoverDevices(id,config,list=listLinks) {
   catch {links=null}
   const map=new Map(links?.map(x=>[x.environmentId,x]))
   const ids=new Set([...(id?[id]:[]),...map.keys(),...Object.keys(config)])
-  return {source:links?'t3_cli':'configuration',...id?{}:{error:'environment_unbound'},devices:[...ids].map(environmentId=>{
+  return {...config[id]?.accounts?{accountMode:config[id].accounts.mode}:{},
+    source:links?'t3_cli':'configuration',...id?{}:{error:'environment_unbound'},devices:[...ids].map(environmentId=>{
     const x=map.get(environmentId),local=environmentId===id
     return {environmentId,local,label:config[environmentId]?.label??x?.label,
       projectId:config[environmentId]?.projectId,
@@ -54,7 +57,8 @@ function requested(context,environmentId) {
   return id
 }
 
-export function prepare(config,localId,inventory,{context,task,title,environmentId,clientRequestId,dryRun=true},now=Date.now()) {
+export function prepare(config,localId,inventory,{context,task,title,environmentId,clientRequestId,dryRun=true,
+  accountMode,expectedTarget,usedProviderInstanceIds=[]},now=Date.now(),accounts) {
   const source=config[localId]?.projectId
   if(!localId||!context?.projectId||context.environmentId!==localId||context.sourceBound===false||
     (source?context.projectId!==source:context.sourceBound!==true)) throw Error('source_project_mismatch')
@@ -76,12 +80,23 @@ export function prepare(config,localId,inventory,{context,task,title,environment
     }
     candidates.push({...row,status:link.status,weight:option.weight,alwaysOn:option.alwaysOn})
   }
-  const selected=select(candidates,now)
+  const mode=accountMode??context.accountMode??config[localId]?.accounts?.mode??'inherit'
+  const auto=mode==='auto'&&!context.overrides?.providerInstanceId
+  if(auto!==!!context.account||context.accountMode&&context.accountMode!==mode) throw Error('account_context_mismatch')
+  let eligible=candidates
+  if(auto) {
+    const viable=candidates.filter(r=>select([r],now))
+    if(!viable.length) throw Error('no_compatible_target')
+    eligible=accountCandidates(viable,config,localId,context,usedProviderInstanceIds,now,accounts)
+  }
+  const selected=select(eligible,now)
   if(!selected) throw Error('no_compatible_target')
   const {environmentId:id,projectId,score,sampledAt}=selected
-  const target=makeTarget(id===localId,id,projectId,context.overrides)
-  const preview={environmentId:id,projectId,score,target,expiresAt:sampledAt+15000}
+  const target=makeTarget(id===localId,id,projectId,selected.choice?.target??context.overrides)
+  const preview={...selected.choice,environmentId:id,projectId,score,target,expiresAt:sampledAt+15000}
   if(dryRun) return {status:'preview',...preview}
+  if(expectedTarget&&!isDeepStrictEqual(target,expectedTarget))
+    return {...preview,status:'selection_changed',submitted:false}
   if(!clientRequestId?.trim()) throw Error('request_id_required')
   return {...preview,status:'native_dispatch_required',submitted:false,
     next:{tool:'delegate_task',arguments:{task,title,clientRequestId,target,mode:'async',isolation:'shared'}}}
@@ -114,6 +129,6 @@ export function prepareProcessProbe(config,id,inventory,context,peerId,limit,now
   const row=context?.rows.find(x=>x.environmentId===peerId)
   if(!row) throw Error('no_compatible_target')
   const task='仅做一次本机只读进程采样，禁止写文件、修改服务、终止进程、联网、再委派或读取密钥。用 ps -axo pid=,rss=,comm=（Windows 用 Get-Process 的 Id、WorkingSet64、ProcessName）按常驻内存从大到小排序，仅保留前 '+limit+' 项。只返回 JSON 对象，字段为 sampledAt（Unix 毫秒）和 processes 数组，每项仅 pid、name（文件名，去掉路径）、rss（字节，ps 输出乘 1024）。不返回命令行、路径或环境变量。'
-  return prepare(config,id,inventory,{context,task,title:'只读进程采样',environmentId:peerId,
+  return prepare(config,id,inventory,{accountMode:'inherit',context,task,title:'只读进程采样',environmentId:peerId,
     clientRequestId:'rss-'+peerId+'-'+row.sampledAt,dryRun:false},now)
 }

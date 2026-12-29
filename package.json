@@ -22,6 +22,7 @@
   "description": "More T3 Code Tools for T3 Code",
   "repository": "github:bbfss/more-t3code-tools",
   "files": [
+    "accounts.js",
     "authorize.js",
     "family.js",
     "monitor.js",

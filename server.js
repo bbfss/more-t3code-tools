@@ -1,3 +1,4 @@
+import {readQuotas} from './accounts.js'
 import {login} from './oauth.js'
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -14,7 +15,12 @@ import pkg from './package.json' with {type:'json'}
 
 const idSchema=z.string().trim().min(1)
 const path=process.env.MORE_T3_CONFIG||new URL('./devices.json',import.meta.url)
+const accountMode=z.enum(['auto','inherit'])
 const mappings=z.record(idSchema,z.object({
+  accounts:z.object({mode:accountMode.default('inherit'),magpiePath:idSchema.optional(),
+    resetHours:z.number().nonnegative().optional(),creditHours:z.number().nonnegative().optional(),
+    maxAgeMinutes:z.number().positive().optional()}).optional(),
+  instanceMap:z.record(idSchema,idSchema).refine(m=>new Set(Object.values(m)).size===Object.keys(m).length).optional(),
   label:z.string().optional(),projectId:idSchema.optional(),weight:z.number().optional(),
   alwaysOn:z.boolean().optional(),ssh:z.array(z.string()).optional()
 }))
@@ -42,6 +48,7 @@ const overrides=z.strictObject({
 // Offline or read-only devices may have no project or metrics. select() excludes
 // incomplete rows without discarding the usable machines in the same sample.
 const row=z.object({
+  providerInstanceIds:z.array(idSchema).optional(),
   environmentId:idSchema,projectId:idSchema.optional(),compatible:z.boolean(),
   status:z.string().optional(),access:z.string().optional(),
   projectMatch:z.enum(['current','configured','repository']).optional(),
@@ -52,6 +59,8 @@ const row=z.object({
   }).optional()
 })
 const context=z.object({
+  accountMode:accountMode.optional(),
+  account:z.strictObject({model:idSchema,options:z.record(idSchema,z.union([z.string(),z.boolean()]))}).optional(),
   overrides,environmentId:idSchema,projectId:idSchema.optional(),sourceBound:z.boolean().optional(),
   requestedEnvironmentId:idSchema.optional(),rows:z.array(row).max(1000)
 })
@@ -160,15 +169,19 @@ if(process.argv[2]==='--peer') {
       if(!selected) throw Error('no_compatible_target')
       return {selected}
     })
-  tool('auto_delegate','Inherit session provider, model and options. Explicit overrides belong in context.overrides or top-level overrides for bridge only. Pass fresh native T3 context to prepare a delegate_task without login. native_dispatch_required is NOT submitted. Only an explicitly configured thread-bound bridge can submit directly.',
-    {overrides,context:context.optional(),task:z.string().trim().min(1),title:z.string().optional(),environmentId:idSchema.optional(),
+  tool('auto_delegate','Use collectContext(tools, overrides, {delegate:true}) to choose a device and a compatible Codex account together when enabled. Preview includes the chosen channel, plan and quota windows. Explicit overrides belong in context.overrides or top-level overrides for bridge only. Pass fresh native T3 context to prepare a delegate_task without login. native_dispatch_required is NOT submitted. Only an explicitly configured thread-bound bridge can submit directly.',
+    {expectedTarget:z.record(z.string(),z.unknown()).optional(),accountMode:accountMode.optional(),usedProviderInstanceIds:z.array(idSchema).optional(),
+      overrides,context:context.optional(),task:z.string().trim().min(1),title:z.string().optional(),environmentId:idSchema.optional(),
       dryRun:z.boolean().default(true),clientRequestId:z.string().min(1).optional()},
     async a=>{
       if(a.context) {
         if(a.overrides) throw Error('use_context_overrides')
         const id=await identity()
-        return prepare(config,id,discoverDevices(id,config),a)
+        const accounts=a.context.account?await readQuotas(config[id]?.accounts):undefined
+        return prepare(config,id,discoverDevices(id,config),a,Date.now(),accounts)
       }
+      if(a.expectedTarget) throw Error('native_context_required')
+      if(a.accountMode==='auto') throw Error('bridge_auto_account_unsupported')
       if(!process.env.T3_MCP_URL) throw Error('native_context_required')
       return withHost(call=>route(call,config,a))
     },false)

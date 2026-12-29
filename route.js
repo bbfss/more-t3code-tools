@@ -73,10 +73,11 @@ export function select(rows,now=Date.now(),environmentId) {
   return ranked.sort((a,b)=>Number(b.alwaysOn!==false)-Number(a.alwaysOn!==false)||b.score-a.score)[0]
 }
 
-export async function route(call,config,{task,title,environmentId,dryRun=true,clientRequestId,overrides={}}) {
+export async function route(call,config,{task,title,environmentId,dryRun=true,clientRequestId,overrides={},accountMode}) {
+  if(accountMode==='auto') throw Error('bridge_auto_account_unsupported')
   const inventory={source:'bridge',devices:Object.entries(config).map(([id,d])=>
-    ({environmentId:id,projectId:d.projectId}))}
-  const ctx=await collectFromHost(call,inventory,overrides,{environmentId})
+    ({environmentId:id,projectId:d.projectId,accountMode:d.accounts?.mode}))}
+  const ctx=await collectFromHost(call,inventory,overrides,{environmentId,delegate:true,accountMode})
   if(!ctx.sourceBound) throw Error('source_project_mismatch')
   const candidates=ctx.rows.map(r=>{
     const {weight,alwaysOn}=config[r.environmentId]??{}
@@ -85,7 +86,7 @@ export async function route(call,config,{task,title,environmentId,dryRun=true,cl
   const best=select(candidates,Date.now(),environmentId)
   if(!best) throw Error('no_compatible_target')
   const {environmentId:id,projectId,score}=best
-  const target=makeTarget(id===ctx.environmentId,id,projectId,overrides)
+  const target=makeTarget(id===ctx.environmentId,id,projectId,ctx.overrides)
   const decision={environmentId:id,projectId,score,target,expiresAt:best.sampledAt+15000}
   if(dryRun) return {status:'preview',...decision}
   if(!clientRequestId?.trim()) throw Error('request_id_required')

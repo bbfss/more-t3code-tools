@@ -247,6 +247,6 @@ export async function localAccountSnapshot(policy={}) {
     if(!prior||String(a.checkedAt)>String(prior.checkedAt)) unique.set(a.fingerprint,a)
   }
   return {source:'local_t3_cache',checkedAt:new Date().toISOString(),
-    accounts:[...unique.values()].map(({fingerprint,driver,plan,windows,checkedAt})=>
-      ({fingerprint,driver,plan,windows,checkedAt}))}
+    accounts:[...unique.values()].map(({fingerprint,driver,providerInstanceId,plan,windows,checkedAt})=>
+      ({fingerprint,driver,providerInstanceId,plan,windows,checkedAt}))}
 }

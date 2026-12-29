@@ -649,6 +649,7 @@ test('account_snapshot returns local anonymous subscription identities only',asy
   assert.equal(result.accounts.length,2)
   assert(result.accounts.some(a=>a.driver==='antigravity'))
   assert.match(result.accounts[0].fingerprint,/^[a-f0-9]{24}$/)
+  assert(result.accounts.every(a=>typeof a.providerInstanceId==='string'))
   assert.equal(result.accounts.find(a=>a.driver==='codex').plan,'team')
   assert(!JSON.stringify(result).includes('Private@Example'))
   assert(!JSON.stringify(result).includes('team-a'))

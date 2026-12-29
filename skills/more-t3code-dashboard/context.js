@@ -1,12 +1,30 @@
 // Self-contained for the T3 tools sandbox. The local bridge uses this same collector.
 async function collectContext(tools,overrides={},filter={}) {
+  const moreTools=['devices','account_snapshot','auto_delegate','device_load']
+  const complete=p=>moreTools.every(k=>typeof tools[p+k]==='function')
+  let owner=tools
+  let prefix=['mcp__more_t3_code__','mcp__more-t3-code__'].find(p=>typeof tools[p+'devices']==='function')
+  if(!prefix) {
+    const scoped=tools['more-t3-code']??tools.more_t3_code
+    const matches=Object.keys(tools).filter(k=>k.startsWith('mcp__')&&k.endsWith('__devices'))
+      .map(k=>k.slice(0,-'devices'.length))
+      .filter(complete)
+    if(typeof scoped?.devices==='function') {owner=scoped;prefix=''}
+    else {
+      if(complete('')) matches.push('')
+      if(matches.length>1) throw Error('ambiguous_more_t3_server')
+      prefix=matches[0]
+    }
+  }
   async function get(name,params={}) {
-    const key=['devices','account_snapshot'].includes(name)
-      ? (typeof tools.mcp__more_t3_code__devices==='function'?'mcp__more_t3_code__':'mcp__more_t3_magpie__')+name
-      : 'mcp__t3_code__'+name
-    const r=await tools[key](params)
+    const local=name==='devices'||name==='account_snapshot'
+    const service=local?owner:tools
+    const p=local?prefix:['mcp__t3_code__','mcp__t3-code__','t3_code_','t3-code_','']
+      .find(p=>typeof tools[p+name]==='function')
+    if(p===undefined||typeof service[p+name]!=='function') throw Error(name+'_unavailable')
+    const r=await service[p+name](params)
     if(r.isError) throw Error(name+'_failed')
-    return r.structuredContent??JSON.parse(r.content[0].text)
+    return r.structuredContent??(r.content?.[0]?.text?JSON.parse(r.content[0].text):r)
   }
   const inventory=await get('devices').catch(()=>({source:'unavailable',devices:[]}))
   return collectFromHost(get,inventory,overrides,filter)
@@ -96,7 +114,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   const driver=overrides.driverKind??source.providers?.find(p=>p.providerInstanceId===providerId)?.driverKind
   const configured=inventory.accountMode??current?.accountMode
   const mode=filter.accountMode??(filter.delegate&&!overrides.providerInstanceId?
-    configured??'inherit':'inherit')
+    configured??(inventory.source==='bridge'?'inherit':'auto'):'inherit')
   if(!['auto','inherit'].includes(mode)) throw Error('invalid_account_mode')
   const auto=mode==='auto'&&!overrides.providerInstanceId
   const switching=overrides.providerInstanceId&&providerId!==source.inheritedProviderInstanceId
@@ -193,7 +211,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   }))
   return {environmentId,projectId:thread.projectId??undefined,sourceBound:bound,
     ...auto?{accountSnapshots}:{},
-    ...filter.accountMode||configured==='auto'?{accountMode:mode}:{},...account?{account}:{},
+    ...filter.accountMode||configured==='auto'||auto?{accountMode:mode}:{},...account?{account}:{},
     ...only?{requestedEnvironmentId:only}:{},...Object.keys(overrides).length?{overrides}:{},rows}
 }
 

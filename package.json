@@ -1,6 +1,6 @@
 {
   "name": "more-t3code-tools",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -16,12 +16,11 @@
     "@modelcontextprotocol/sdk": "^1.25.0",
     "zod": "^4.1.0"
   },
-  "optionalDependencies": {
-    "t3-delete-sessions": "https://codeload.github.com/bbfss/T3-delete-sessions/tar.gz/d91f25ebc675c1be141444c990b28e6134f63ad9"
-  },
   "description": "More T3 Code Tools for T3 Code",
   "repository": "github:bbfss/more-t3code-tools",
   "files": [
+    "INSTALL.md",
+    "cleanup",
     "accounts.js",
     "authorize.js",
     "family.js",
@@ -35,6 +34,7 @@
     "install.js",
     "core.test.js",
     "compat.test.js",
+    "family.test.js",
     "skills/more-t3code-dashboard/SKILL.md",
     "skills/more-t3code-devices/SKILL.md",
     "skills/more-t3code-device-load/SKILL.md",
@@ -42,6 +42,7 @@
     "skills/more-t3code-token/SKILL.md",
     "skills/more-t3code-select-device/SKILL.md",
     "skills/more-t3code-delegate-task/SKILL.md",
+    "skills/more-t3code-auto-delegate-task/SKILL.md",
     "skills/more-t3code-delete-session-family/SKILL.md",
     "skills/more-t3code-dashboard/context.js",
     "skills/more-t3code-dashboard/package.json"

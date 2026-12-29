@@ -1,6 +1,7 @@
 ﻿import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import assert from 'node:assert/strict'
+import {existsSync} from 'node:fs'
 import {checkBundle,registration,skills} from './install.js'
 import helper from './skills/more-t3code-dashboard/context.js'
 import pkg from './package.json' with {type:'json'}
@@ -31,11 +32,12 @@ try {
   const load=await call('device_load',{limit:3})
   const sample=load.devices[0]
   assert(Number.isFinite(sample.cpuCount)&&Number.isFinite(sample.memoryTotalGb))
-  let cleanup=true
-  try {import.meta.resolve('t3-delete-sessions/src/server.js')} catch {cleanup=false}
+  const {callTool}=await import('./cleanup/operations.js')
+  assert.equal(typeof callTool,'function')
+  assert(existsSync(new URL('./cleanup/worker.js',import.meta.url)))
   console.log(JSON.stringify({version,tools:names.length,skills:skills.length,source,
     bound:!!local,warning:error,live:devices.filter(x=>x.status==='reachable').length,
-    processes:sample.processes?.length??null,cleanupDependency:cleanup}))
+    processes:sample.processes?.length??null,cleanup:'built-in'}))
 } catch {
   console.error('release_check_failed')
   process.exitCode=1

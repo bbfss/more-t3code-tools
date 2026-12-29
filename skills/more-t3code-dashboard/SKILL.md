@@ -1,13 +1,13 @@
 ---
 name: more-t3code-dashboard
-description: 在 T3 查询设备、各设备负载、进程和 TokenMonitor，按实时资源自动委派，或按明确指令清理当前会话树。
+description: 只读展示 T3 设备负载、当前账号额度和委派预览，可选显示历史用量。
 ---
 
 ## 单独触发
 
 用户只发送 $more-t3code-dashboard 或 /skill:more-t3code-dashboard 时（忽略首尾空白和自动附带的技能说明），直接展示只读综合看板，不询问要做什么。带有其他指令时仅按具体指令执行。
-- 用同目录 [context.js](./context.js) 的 collectContext(tools, {}, {delegate:true}) 采集新鲜 context。用 devices({}) 和 t3_environment_links({}) 合并设备清单，不假定设备数量。并行调用 device_load({all:true,context})、token_usage({}) 和 auto_delegate({task:"只读选机预览",context,dryRun:true})。各项独立处理失败。无法建立 context 时仅查询本机 device_load({})、devices({}) 和可用的 token_usage({})，明确标注覆盖范围。严禁实际派发、额外进程探测委派、登录或清理。
-- 用 html_preview → html_render 展示采样时间、本机和各已链接设备的状态、CPU、可用/总内存、磁盘余量、系统压力、本机 TokenMonitor 额度摘要及推荐设备、渠道 target.providerInstanceId、套餐 account.plan、account.windows 里的 5 小时和每周剩余百分比及推荐理由。标明仅预览。按 account.eligibleCount 显示去重后的可用订阅数，列出 missingAccountSnapshots 对应的未核实设备。account_probe_required 表示缺少快照，不启动探测任务。工具不可用时用简表。标注缺失、失败和过期样本，缺少进程不等于离线。额度按账户和单位区分，不将 pp 猜成剩余比例，不把历史累计量当作余额。看板展示后结束。
+- 用同目录 [context.js](./context.js) 的 collectContext(tools, {}, {delegate:true}) 采集新鲜 context。用 devices({}) 和 t3_environment_links({}) 合并设备清单，不假定设备数量。并行调用 device_load({all:true,context})、account_snapshot({})、可选的 token_usage({}) 和 auto_delegate({task:"只读选机预览",context,dryRun:true})。各项独立处理失败。无法建立 context 时仅查询本机 device_load({})、devices({})、account_snapshot({}) 和可用的 token_usage({})，明确标注覆盖范围。严禁实际派发、额外进程探测委派、登录或清理。
+- 用 html_preview → html_render 展示采样时间、本机和各已链接设备的状态、CPU、可用/总内存、磁盘余量、系统压力、本机 account_snapshot 订阅额度摘要及可用的 Token Monitor 历史用量及推荐设备、渠道 target.providerInstanceId、套餐 account.plan、account.windows 里的 5 小时和每周剩余百分比及推荐理由。标明仅预览。按 account.eligibleCount 显示去重后的可用订阅数，列出 missingAccountSnapshots 对应的未核实设备。account_probe_required 表示缺少快照，不启动探测任务。工具不可用时用简表。标注缺失、失败和过期样本，缺少进程不等于离线。额度按账户和单位区分，缺少历史用量不影响订阅额度。禁止展示邮箱、匿名标识或登录信息。不将 pp 猜成剩余比例，不把历史累计量当作余额。看板展示后结束。
 
 ## 具体指令
 

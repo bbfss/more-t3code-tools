@@ -54,7 +54,6 @@ test('alternate worker cleans failed worker and original targets before coordina
   assert.deepEqual(calls.slice(-3),['children','preview','schedule'])
 })
 test('stdio lists native deletefamily and previews isolated T3 data',async t=>{
-  try {import.meta.resolve('t3-delete-sessions/src/server.js')} catch {return t.skip('optional dependency')}
   const home=mkdtempSync(join(tmpdir(),'family-')),dir=join(home,'userdata')
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   mkdirSync(dir)

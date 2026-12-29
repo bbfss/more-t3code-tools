@@ -1,16 +1,30 @@
 import {constants,copyFileSync,lstatSync,mkdirSync,readFileSync,readdirSync} from 'node:fs'
 import {homedir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {isAbsolute,join,resolve} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 
 export const root=fileURLToPath(new URL('./',import.meta.url))
-export const skills=['more-t3code-dashboard','more-t3code-devices','more-t3code-device-load','more-t3code-list-processes','more-t3code-token','more-t3code-select-device','more-t3code-delegate-task','more-t3code-delete-session-family']
+export const skills=['more-t3code-dashboard','more-t3code-devices','more-t3code-device-load',
+  'more-t3code-list-processes','more-t3code-token','more-t3code-select-device','more-t3code-delegate-task',
+  'more-t3code-auto-delegate-task','more-t3code-delete-session-family']
+const env={}
+for(const key of ['T3CODE_HOME','T3CODE_CLI_PATH']) {
+  if(process.env[key]&&isAbsolute(process.env[key])) env[key]=process.env[key]
+}
 export const registration={name:'more-t3-code',server:{
-  command:process.execPath,args:[join(root,'server.js')],enabled:true
+  command:process.execPath,args:[join(root,'server.js')],enabled:true,...Object.keys(env).length?{env}:{}
 }}
 const bundled=join(root,'skills')
 const files=name=>name==='more-t3code-dashboard'?['SKILL.md','context.js','package.json']:['SKILL.md']
 const stat=path=>lstatSync(path,{throwIfNoEntry:false})
+
+function skillDirectory(client) {
+  const home=homedir()
+  if(client==='claude') return join(process.env.CLAUDE_CONFIG_DIR||join(home,'.claude'),'skills')
+  if(client==='antigravity') return join(process.env.GEMINI_HOME||join(home,'.gemini'),'config','skills')
+  if(client==='codex'&&process.env.CODEX_HOME) return join(process.env.CODEX_HOME,'skills')
+  return join(home,'.agents','skills')
+}
 
 export function checkBundle() {
   for(const name of skills) {
@@ -56,15 +70,24 @@ export function installSkills(destination,{apply=false}={}) {
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url) {
   try {
     const args=process.argv.slice(2)
-    let apply=false,dir=join(homedir(),'.agents','skills')
+    let apply=false,check=false,dir,client,json=false
     while(args.length) {
       const flag=args.shift()
       if(flag==='--apply') apply=true
+      else if(flag==='--check') check=true
+      else if(flag==='--json') json=true
+      else if(flag==='--client'&&args[0]&&!args[0].startsWith('--')) client=args.shift()
       else if(flag==='--skills-dir'&&args[0]&&!args[0].startsWith('--')) dir=args.shift()
-      else if(flag!=='--check') throw Error('usage')
+      else throw Error('usage')
     }
+    if(apply&&check) throw Error('usage')
+    dir=resolve(dir??skillDirectory(client))
     const plan=installSkills(dir,{apply})
-    if(plan.conflicts.length) {
+    if(json) {
+      const blocked=plan.conflicts.length>0
+      console.log(JSON.stringify({skillsDir:dir,applied:apply&&!blocked,...plan,...blocked?{}:{registration}}))
+      if(blocked) process.exitCode=1
+    } else if(plan.conflicts.length) {
       console.error('skill_conflict',plan.conflicts.join(', '),'- no skills changed')
       process.exitCode=1
     } else {

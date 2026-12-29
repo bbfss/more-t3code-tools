@@ -293,9 +293,9 @@ test('install in paths with spaces, repeat safely, and load the standalone skill
   const dir=join(scratch(t),'my skills')
   assert.deepEqual(installSkills(dir).add,skills)
   assert(!existsSync(dir))
-  assert.equal(installSkills(dir,{apply:true}).add.length,8)
+  assert.equal(installSkills(dir,{apply:true}).add.length,9)
   assert.deepEqual(installSkills(dir,{apply:true}).unchanged,skills)
-  assert.equal(readdirSync(dir).length,8)
+  assert.equal(readdirSync(dir).length,9)
   const helper=readFileSync(join(dir,'more-t3code-dashboard','context.js'),'utf8')
   const load=runInNewContext(helper+'\ncollectContext')
   const sample=await load(fixture().tools)
@@ -940,4 +940,130 @@ test('read-only worker verifies its own environment before emitting the snapshot
   })
   assert.throws(()=>run('mini'))
   assert.equal(JSON.parse(run('desk')).accounts.length,2)
+})
+
+test('agent setup installs nine commands under the active profile without copying session data', t=>{
+  const home=join(scratch(t),'User Area')
+  const env={...process.env,HOME:home,USERPROFILE:home,CODEX_HOME:join(home,'custom codex'),
+    CLAUDE_CONFIG_DIR:join(home,'custom claude'),GEMINI_HOME:join(home,'custom gemini'),
+    T3CODE_HOME:join(home,'T3 profile'),T3CODE_CLI_PATH:join(home,'local bin','t3'),
+    T3CODE_THREAD_ID:'never-persist-this-thread',T3_MCP_TOKEN:'never-persist-this-secret'}
+  const setup=(...args)=>JSON.parse(execFileSync(process.execPath,
+    [join(root,'install.js'),'--json',...args],{env,encoding:'utf8',stdio:['ignore','pipe','pipe'],windowsHide:true}))
+  const clients=[
+    ['codex',join(env.CODEX_HOME,'skills')],['claude',join(env.CLAUDE_CONFIG_DIR,'skills')],
+    ['antigravity',join(env.GEMINI_HOME,'config','skills')],['opencode',join(home,'.agents','skills')]
+  ]
+  for(const [driver,dir] of clients) {
+    const preview=setup('--check','--client',driver)
+    assert.equal(preview.skillsDir,dir)
+    assert.equal(preview.applied,false)
+    assert(!existsSync(dir))
+    assert.equal(preview.add.length,9)
+    assert(preview.add.includes('more-t3code-auto-delegate-task'))
+    assert(!JSON.stringify(preview).includes('never-persist'))
+    assert.deepEqual(preview.registration.server.env,{T3CODE_HOME:env.T3CODE_HOME,T3CODE_CLI_PATH:env.T3CODE_CLI_PATH})
+    assert.equal(setup('--apply','--client',driver).applied,true)
+    assert.deepEqual(setup('--client',driver,'--apply').unchanged,skills)
+    for(const name of skills) assert(existsSync(join(dir,name,'SKILL.md')))
+  }
+  const existing=join(clients[0][1],skills[0],'SKILL.md')
+  writeFileSync(existing,'custom content')
+  assert.throws(()=>setup('--client','codex','--apply'),err=>{
+    const out=JSON.parse(err.stdout)
+    return !out.registration&&!out.applied&&out.conflicts[0]===skills[0]
+  })
+  assert.equal(readFileSync(existing,'utf8'),'custom content')
+  const other=join(home,'preview only')
+  assert.throws(()=>setup('--check','--apply','--skills-dir',other))
+  assert(!existsSync(other))
+})
+
+test('fresh native sessions select current T3 subscriptions without a config, CLI, Magpie or SSH',async t=>{
+  const {dir,tools,inventory,state}=combinedFixture(t)
+  delete inventory.accountMode
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const call=await stdio(t,dir)
+  const service={mcp__t3_code__t3_environment_links:async()=>({structuredContent:{environmentId:'desk',links:[]}})}
+  for(const name of ['t3_thread_list','orchestrator_capabilities','t3_environment_read'])
+    service['mcp__t3_code__'+name]=tools['mcp__t3_code__'+name]
+  for(const name of ['devices','device_load','account_snapshot','auto_delegate'])
+    service['mcp__my_tools__'+name]=async args=>({structuredContent:await call(name,args)})
+  const collect=(overrides={},filter={})=>collectContext(service,overrides,{delegate:true,...filter})
+  const context=await collect()
+  assert.equal(context.accountMode,'auto')
+  assert.equal(context.account.driverKind,'codex')
+  assert.equal(context.rows.length,1)
+  assert(context.sourceBound)
+  const preview=await call('auto_delegate',{context,task:'dry-run'})
+  assert.equal(preview.status,'preview')
+  assert.equal(preview.account.source,'t3')
+  assert.equal(preview.account.eligibleCount,2)
+  assert.equal(preview.target.providerInstanceId,'a')
+  assert.equal(preview.next,undefined)
+  const second=await call('auto_delegate',{context,task:'again',usedProviderInstanceIds:preview.usedProviderInstanceIds})
+  assert.equal(second.target.providerInstanceId,'b')
+  const pinned=await collect({providerInstanceId:'b'})
+  assert(!pinned.account)
+  assert.equal((await call('auto_delegate',{context:pinned,task:'pinned'})).target.providerInstanceId,'b')
+  state.providers.desk.push({...state.source.providers[0]})
+  const inherited=await collect({},{accountMode:'inherit'})
+  assert.deepEqual((await call('auto_delegate',{context:inherited,task:'inherited'})).target,{})
+  const duplicate={...service}
+  for(const [name,fn] of Object.entries(service)) if(name.startsWith('mcp__my_tools__'))
+    duplicate[name.replace('my_tools','other_tools')]=fn
+  await assert.rejects(collectContext(duplicate),/ambiguous_more_t3_server/)
+})
+
+test('different T3 hosts can expose scoped or flat tools and raw results', async()=>{
+  const f=fixture()
+  const more={devices:async()=>f.inventory}
+  for(const name of ['account_snapshot','auto_delegate','device_load'])
+    more[name]=()=>assert.fail('unexpected '+name)
+  for(const tools of [{'more-t3-code':more},{...more}]) {
+    for(const name of ['t3_thread_list','t3_environment_links','t3_project_list','orchestrator_capabilities','t3_environment_read'])
+      tools[name]=args=>f.call(name,args)
+    const context=await collectContext(tools)
+    assert(context.sourceBound)
+    assert.equal(context.rows.filter(row=>row.compatible).length,ids.length)
+  }
+})
+
+test('an explicit inherit policy, fixed channel and telemetry never switch the account',async()=>{
+  const {tools}=fixture({config:{desk:{accounts:{mode:'inherit'}}}})
+  const native=await collectContext(tools,{},{delegate:true})
+  assert(!native.account)
+  assert(!native.accountSnapshots)
+  assert(!native.rows[0].providerInstanceIds)
+  const forced=await collectContext(tools,{},{delegate:true,accountMode:'auto'})
+  assert.equal(forced.accountMode,'auto')
+  assert.equal(forced.account.driverKind,'mock')
+  assert(!(await collectContext(fixture().tools)).account)
+  const ctx=await collectContext(fixture().tools,{providerInstanceId:'demo'},{delegate:true})
+  assert(!ctx.account)
+})
+
+test('new users can merge different remote channel names by subscription without any mapping',async t=>{
+  const {tools,inventory,dir,state}=combinedFixture(t)
+  delete inventory.accountMode
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const peer=await localAccountSnapshot({},'mini')
+  for(const [i,entry] of peer.accounts.entries()) {
+    entry.providerInstanceId=i?'west':'east'
+    entry.providerInstanceIds=[entry.providerInstanceId]
+  }
+  assert(!existsSync(join(dir,'devices.json')))
+  const ctx=await collectContext(tools,{},{delegate:true,accountSnapshots:[peer]})
+  const decision=prepare({},state.local,inventory,{context:ctx,task:'preview'})
+  assert.equal(decision.target.providerInstanceId,'east')
+  assert.equal(decision.account.eligibleCount,2)
+  assert.equal(decision.account.source,'t3')
+  assert.equal(decision.environmentId,'mini')
+  const incomplete=await collectContext(tools,{},{delegate:true})
+  const blocked=prepare({},state.local,inventory,{...task,context:incomplete})
+  assert.equal(blocked.status,'account_probe_required')
+  assert.equal(blocked.submitted,false)
+  assert.deepEqual(blocked.missingAccountSnapshots,['mini'])
+  assert(!blocked.next)
 })

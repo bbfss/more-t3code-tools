@@ -44,8 +44,12 @@ function fixture(fail){
     return {...base,status:action==='schedule'?'scheduled_detached_delete':'completed',
       nativeVerified:fail!=='native',threadId:fail==='id'?'other':t}
   }
-  return {ops,run:(dryRun=false)=>family(root,send,{dryRun},{
-    read:x=>saved.get(x.threadId),save:(x,r)=>saved.set(x.threadId,r)})}
+  const log={read:x=>saved.get(x.threadId),save:(x,r)=>saved.set(x.threadId,r)}
+  return {ops,run:async(dryRun=false)=>{
+    const {plans}=await family(root,send,{dryRun:true},log)
+    if(fail==='changed') plans.at(-1).children.push('other')
+    return family(root,send,{dryRun,approvedPlans:plans},log)
+  }}
 }
 test('remote postorder, parent scheduled last',async()=>{
   const f=fixture()
@@ -53,7 +57,7 @@ test('remote postorder, parent scheduled last',async()=>{
   await f.run()
   assert.deepEqual(f.ops,['children3','remote3','children2','remote2','children1','schedule1'])
 })
-for(const reason of ['native','id','git','race']) test('preserve root on '+reason,async()=>{
+for(const reason of ['native','id','git','race','changed']) test('preserve root on '+reason,async()=>{
   const f=fixture(reason)
   await assert.rejects(f.run())
   assert(!f.ops.includes('schedule1'))

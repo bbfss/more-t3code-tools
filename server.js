@@ -219,6 +219,7 @@ if(process.argv[2]==='--peer') {
   tool('deletefamily','Preview the bound family. remote_pending requires host delegation and verified receipts. SSH is optional.',
     {dryRun:z.boolean().default(true),confirmGit:z.boolean().default(false),threadId:idSchema,
       transport:z.enum(['native','ssh']).default('native'),approvedLocal:record.optional(),
+      approvedPlans:z.array(record).optional(),
       remoteReceipts:z.array(record).optional(),workers:z.array(endpoint).optional(),
       attempts:z.array(z.object({environmentId:idSchema,threadId:idSchema.optional(),
         providerInstanceId:idSchema,status:idSchema})).optional(),

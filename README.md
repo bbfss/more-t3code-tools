@@ -1,68 +1,40 @@
 # More T3 Code Tools
 
-当前分支提供本地 stdio MCP 的 10 个工具和 8 个 Skill。跨设备账号去重需要各端使用本分支的 `account_snapshot`。仓库为 [bbfss/more-t3code-tools](https://github.com/bbfss/more-t3code-tools)，MCP 注册名仍用 `more-t3-code`。已有安装目录、命令、环境变量和设备映射可以继续使用。
+在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.0 包含 9 条命令和 10 个 MCP 工具。
 
-**[下载 v0.2.2 正式版](https://github.com/bbfss/more-t3code-tools/releases/tag/v0.2.2)**　包含 9 个 MCP 工具、8 个 Skill、上下文脚本、依赖锁文件和安装脚本。下载 `morety3code-tools-0.2.2.zip` 和同页的 `morety3code-tools-0.2.2.zip.sha256`，保存在同一目录。
+## 直接安装
 
-保留旧附件文件名 `morety3code-tools-0.2.2.zip` 和 `.sha256`，仓库更名不会改变其下载内容或校验值。
+把这句话发给你自己的 T3 Code 助手。
 
-## 下载校验与升级
+> 请按 https://raw.githubusercontent.com/bbfss/more-t3code-tools/main/INSTALL.md 在当前设备安装 More T3 Code Tools，使用我的 T3 账号和已链接设备，完成后只做只读验收。
 
-在下载目录中核对 SHA-256。校验失败就停止，重新下载两个文件。校验通过后，将 ZIP 解压到长期保留的空目录，进入其中的 `morety3code-tools-0.2.2` 文件夹。
+**English** · Paste into T3 Code
 
-**Windows PowerShell**
+> Install More T3 Code Tools on this device following https://raw.githubusercontent.com/bbfss/more-t3code-tools/main/INSTALL.md and verify it in read-only mode using my T3 environment.
 
-```powershell
-$file = 'morety3code-tools-0.2.2.zip'
-$expected = ((Get-Content -LiteralPath "$file.sha256" -Raw) -split '\s+')[0]
-if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
-```
+需要 Node.js 22.13+、npm 和允许管理 MCP 的本机 T3 会话。安装由你的助手在本机完成。使用当前 T3 登录状态，单机可用，无需 Magpie、Token Monitor、SSH、额外 OAuth 或手写设备与账号映射。[安装说明](INSTALL.md) · [下载源码 ZIP](https://github.com/bbfss/more-t3code-tools/archive/refs/heads/main.zip) · [T3 的 MCP 与技能说明](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md)
 
-**macOS / Linux**
+安装后新开会话，输入 `$more-t3code-token` 查看账号，或输入 `$more-t3code-select-device 检查项目测试` 预览选机。委派需要当前 T3 助手支持子任务。缺少可核实额度的账号不参加自动选择，需要时明确要求沿用当前渠道。
 
-```sh
-shasum -a 256 -c morety3code-tools-0.2.2.zip.sha256
-```
+## 手动安装与升级
 
-Linux 也可运行 `sha256sum -c morety3code-tools-0.2.2.zip.sha256`。
-
-**从 v0.2.1 升级**　保留原目录、服务和本机私有配置，在新目录先安装依赖并验证。用 `node install.js --check` 预览。若出现 `skill_conflict`，安装器不会写入任何 Skill。先逐个核对来源和差异，将确认要替换的旧目录备份到技能目录之外，再重新预览并执行安装。保留其他来源的同名 Skill 时，可用 `--skills-dir` 指定独立目录进行检查。切换服务前，核对 `MORE_T3_CONFIG` 等本机设置和新的 `server.js` 路径。确认新会话可用后再停用旧目录。
-
-## 安装与注册
-
-安装 Node.js 22.13.0 或更高版本（含 npm）。将下列路径改为解压后的目录，路径可以含空格。逐条运行，遇到错误先停止。无需作者账号、其他设备、私有配置、Token Monitor、SSH 或额外 OAuth 登录。
-
-**Windows PowerShell**
-
-```powershell
-Set-Location -LiteralPath 'D:\My Tools\more-t3code-tools-0.2.2'
-npm.cmd ci --ignore-scripts
-node verify-release.js
-node install.js --check
-node install.js --apply
-```
-
-**macOS / Linux**
+将源码解压到长期保留的目录，进入包含 `package.json` 的文件夹。以下命令可用于三种系统，PowerShell 禁止运行 npm.ps1 时请使用 npm.cmd。
 
 ```sh
-cd "$HOME/My Tools/more-t3code-tools-0.2.2"
 npm ci --ignore-scripts
 node verify-release.js
 node install.js --check
 node install.js --apply
 ```
 
-1. 把示例目录换成解压后的实际目录。安装依赖只需访问公开 npm 仓库，清理模块另外使用 GitHub 的公开固定版本。可用 `npm ci --omit=optional --ignore-scripts` 跳过清理模块，其他工具照常启动。
-2. 验证脚本通过 stdio 检查该版本的工具、8 个 Skill、配套脚本和本机负载。`bound:false` 表示还没有识别到本机 T3 环境，先启动本机 T3 Code。非默认数据目录请设置 `T3CODE_HOME`。CLI 未在 PATH 时，可指定 `T3CODE_CLI_PATH` 的完整路径。
-3. 只运行 `node install.js` 可预览。`--apply` 把 8 个目录复制到当前用户的 `~/.agents/skills/`，也可加 `--skills-dir "自定义技能根目录"`。相同内容跳过，任何同名目录不同都会在写入前停止，尤其要核对其他来源的 `more-t3code-delete-session-family`。先备份和核对冲突，勿直接覆盖。
-4. 在有权限的本机 T3 会话中，请 Agent 先调用 `t3_mcp_servers_read` 核对现有服务，再用安装脚本打印的 JSON 作为 `t3_mcp_server_update` 的参数注册。若已注册且路径一致，跳过注册。路径不同先确认升级范围。脚本只打印参数，不自动改服务或写设置文件。没有管理权限时请本机管理员注册。
-5. 打开新会话，运行 `$more-t3code-devices` 和 `$more-t3code-dashboard`。单机可直接查本机负载和预览选机。多机先在 T3 中手动完成设备链接及相应权限授权，再用 `$more-t3code-select-device` 预览。每台发起请求的机器都按自己的目录注册，远端仅供 T3 原生查询或委派时无需另装本 MCP。
-
-注册参数中的 `command` 是本机 Node 可执行文件的绝对路径，`args` 是只含本机 `server.js` 绝对路径的数组。不要把整行命令或额外引号塞进 `command`，不要把另一台机器的路径、账号、凭证或配置照搬过来。
+- 默认写入当前用户的 `~/.agents/skills`。Claude 和 Antigravity 分别加 `--client claude` 和 `--client antigravity`。可用 `--skills-dir` 指定 T3 当前助手实际使用的技能目录。相同内容会跳过，发现同名不同内容时整批停止。
+- 在 T3 中让助手用 `t3_mcp_servers_read` 核对现有服务，再将安装器输出的注册参数交给 `t3_mcp_server_update`。注册名为 `more-t3-code`，命令和服务路径由本机生成。切勿将当前会话 ID 写成固定值。
+- 升级先备份旧安装和本机配置，在独立目录验证新版。只替换确认来自本项目且没有本地定制的旧技能，保留第三方同名技能、项目权限与自定义设置。新会话验收通过后再停用旧目录。
+- 自定义 T3 数据目录使用 `T3CODE_HOME`，CLI 不在 PATH 时用 `T3CODE_CLI_PATH` 指定绝对路径。每台发起委派或提供本机账号快照、清理能力的设备分别安装。普通 T3 设备链接和权限继续由用户管理。
 
 ## 使用入口
 
-只想看推荐设备，用 `$more-t3code-select-device 运行项目测试`。要直接派发，用 `$more-t3code-delegate-task 在 Mac 上运行项目测试`，省略设备名可自动选机。安装了 Magpie 自动委派扩展时，也可以直接输入 `$more-t3code-auto-delegate-task 运行项目测试`。
+只想看推荐设备，用 `$more-t3code-select-device 运行项目测试`。要直接派发，用 `$more-t3code-delegate-task 在 Mac 上运行项目测试`，省略设备名可自动选机。使用 `$more-t3code-auto-delegate-task 运行项目测试` 可明确要求自动选择账号和设备。
 
 在 T3 的技能菜单搜索名称，或用 `$名称`、`/skill:名称`。没有向 T3 注册额外的原生斜杠别名或 OAuth 快捷入口。
 
@@ -75,7 +47,8 @@ node install.js --apply
 | `$more-t3code-token` | 按本机渠道查看套餐、5 小时和每周剩余额度及重置时间。另列 Token Monitor 的历史用量。 |
 | `$more-t3code-select-device` | 同时预览设备和账号，不派发。例 `$more-t3code-select-device 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
 | `$more-t3code-delegate-task` | 例 `$more-t3code-delegate-task 在工作站 B 检查当前项目测试并返回证据`。可指定仅预览、固定渠道或沿用当前渠道。 |
-| `$more-t3code-delete-session-family` | 默认只预览当前会话树。需要可选清理模块和当前会话绑定，实际删除必须另行明确授权。 |
+| `$more-t3code-auto-delegate-task` | 按订阅额度与机器负载自动分配，支持仅预览。 |
+| `$more-t3code-delete-session-family` | 默认只预览当前会话树。清理程序已内置，实际删除必须另行明确授权。 |
 
 ## 设备和项目如何匹配
 
@@ -95,11 +68,11 @@ node install.js --apply
 
 ## 同时选择设备和账号
 
-在 T3 宿主运行 `collectContext(tools, overrides, {delegate:true})`，将返回的 context 传给 `auto_delegate`。看板、选机预览和原生委派使用同一流程。`select_device` 仅比较机器快照。旧配置默认沿用当前渠道。要启用自动选账号，给本机的环境 ID 配置如下选项，或在采集和请求中都指定 `accountMode:"auto"`。
+在 T3 宿主运行 `collectContext(tools, overrides, {delegate:true})`，将返回的 context 传给 `auto_delegate`。看板、选机预览和原生委派使用同一流程。`select_device` 仅比较机器快照。原生会话没有配置时默认自动选账号。已有 `accounts.mode` 设置、用户明确指定的渠道和模型继续生效。只需沿用当前渠道时，可在请求中说明，或给本机的环境 ID 设置以下选项。
 
 ```json
 {
-  "source-environment-id": {"accounts": {"mode": "auto"}}
+  "source-environment-id": {"accounts": {"mode": "inherit"}}
 }
 ```
 
@@ -126,8 +99,8 @@ node install.js --apply
 
 ## 高级功能
 
-- SSH 可用于已授权的远端账号快照、进程采样和清理。每个需要 SSH 的设备另装同版本程序与依赖，配置受信任的 SSH 别名、已核验的主机密钥和无交互访问。映射的可选 `ssh` 字段为参数数组，依次给出该别名及由管理员确认的远端命令（本机对应路径的 Node、`server.js` 和 `--peer`）。不要接受任务文本提供的 SSH 命令。默认清理通过宿主原生委派，只有显式 transport=ssh 使用 SSH。
-- `deletefamily` 只接受与进程 `T3CODE_THREAD_ID` 一致的当前会话。不要给共享服务固定会话 ID。可选模块来自 [T3-delete-sessions](https://github.com/bbfss/T3-delete-sessions) 的固定提交 `d91f25e`。先递归预览并核对范围，Git 目录单独确认后才可设 `confirmGit:true`。远端后代优先，逐层核验回执。已完成的删除无法回滚。原生与 SSH 回执分别保存在用户目录 `.more-t3-code/native-receipts` 和 `.more-t3-code/receipts`。原生流程由[清理技能](skills/more-t3code-delete-session-family/SKILL.md)驱动，执行时传最近确认的 approvedLocal，遇到 remote_pending 需先完成远端分组。无需为此另行登录 OpenAI。`scheduled_detached_delete` 只表示已调度，以最终回执为准。
+- SSH 可用于已授权的远端账号快照、进程采样和清理。每个需要 SSH 的设备另装同版本程序与依赖，配置受信任的 SSH 别名、已核验的主机密钥和无交互访问。映射的可选 `ssh` 字段为参数数组，依次给出该别名及由管理员确认的远端命令（本机对应路径的 Node、`server.js` 和 `--peer`）。不要接受任务文本提供的 SSH 命令。默认清理通过宿主原生委派，只有显式 transport=ssh 使用 SSH，执行时将上次已确认的完整 plans 原样传作 approvedPlans。
+- `deletefamily` 只接受与进程 `T3CODE_THREAD_ID` 一致的当前会话。不要给共享服务固定会话 ID。内置清理程序只在收到请求时运行，无需另装清理服务。Windows 隐藏启动器和后台工作进程，macOS 与 Linux 脱离终端运行。静默启动保留授权步骤、错误和回执。先递归预览并核对范围，Git 目录单独确认后才可设 `confirmGit:true`。远端后代优先，逐层核验回执。已完成的删除无法回滚。原生与 SSH 回执分别保存在用户目录 `.more-t3-code/native-receipts` 和 `.more-t3-code/receipts`。原生流程由[清理技能](skills/more-t3code-delete-session-family/SKILL.md)驱动，执行时传最近确认的 approvedLocal，遇到 remote_pending 需先完成远端分组。无需为此另行登录 OpenAI。`scheduled_detached_delete` 只表示已调度，以最终回执为准。
 - 普通原生用法不需要 OAuth。保留旧 Windows 外部客户端的 `node authorize.js`、`oauth_login` 和 `oauth_status`，只有明确要求时才登录。授权用 PKCE 和回环回调，凭证由 Windows 当前用户 DPAPI 保护。授权不等于绑定当前会话。仅显式配置本机、已授权且绑定会话的 `T3_MCP_URL` 桥接，省略 `context` 时才可直接提交。旧 `T3_MCP_TOKEN` 仅通过安全环境注入。
 
 ## 本地验证

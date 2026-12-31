@@ -108,7 +108,7 @@ async function delegationQuotas(id,ctx) {
   // A direct MCP request or a reused context must get its own refresh.
   const prior=preparedQuota
   if(prior&&prior.id===id&&prior.driverKind===driver&&prior.checkedAt===ctx.localQuotaAt&&
-     Date.now()-Date.parse(prior.checkedAt)<=15000) {
+     Date.now()-Date.parse(prior.checkedAt)<=120000) {
     preparedQuota=undefined
     ctx.refreshStartedAt=prior.startedAt
   } else if(ctx.rows.some(row=>row.compatible&&(row.environmentId===id||

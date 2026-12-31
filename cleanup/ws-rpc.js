@@ -285,7 +285,7 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
 }
 
 // Same read-only request as the T3 usage page. No command dispatch or model discovery.
-export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 12000 }) {
+export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000 }) {
   let sessionId;
   const run = args => execT3Cli(cli, args, { timeout: 6000 });
   try {

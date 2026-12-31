@@ -322,15 +322,19 @@ test('a single same-name skill conflict prevents every write, including on an up
   assert.equal(readFileSync(file,'utf8'),'another package')
 })
 
-async function stdio(t,dir,extra={},cwd=tmpdir()) {
+function stdioClient(t) {
   const c=new Client({name:'isolated-check',version:'1'})
+  t.after(()=>c.close())
+  return c
+}
+
+async function stdio(t,dir,extra={},{cwd=tmpdir(),client=stdioClient(t)}={}) {
   const {command,args}=registration.server
   const env={T3CODE_HOME:dir,T3CODE_CLI_PATH:join(dir,'unavailable-cli'),T3CODE_THREAD_ID:'',
     TOKEN_MONITOR_DIR:join(dir,'missing'),T3_MCP_URL:'',MORE_T3_CONFIG:'',...extra}
-  t.after(()=>c.close())
-  await c.connect(new StdioClientTransport({command,args,cwd,env,stderr:'ignore'}))
+  await client.connect(new StdioClientTransport({command,args,cwd,env,stderr:'ignore'}))
   return async(name,params={})=>{
-    const result=await c.callTool({name,arguments:params})
+    const result=await client.callTool({name,arguments:params})
     if(result.structuredContent) return result.structuredContent
     try {return JSON.parse(result.content[0].text)}
     catch {throw Error(name+'_schema_rejected')}
@@ -716,6 +720,8 @@ test('Magpie configuration does not fall back to the cached allowance when the C
 })
 
 test('an explicit Codex source still works without a local T3 runtime in a multi-driver query',async t=>{
+  // On Windows the subprocess must release its working directory before fixture cleanup.
+  const client=stdioClient(t)
   const {dir,config,quote,save,window}=combinedFixture(t)
   mkdirSync(join(dir,'userdata'))
   writeFileSync(join(dir,'userdata','environment-id'),'desk')
@@ -724,7 +730,7 @@ test('an explicit Codex source still works without a local T3 runtime in a multi
   config.desk.accounts.magpiePath=process.execPath
   const path=join(dir,'config.json')
   writeFileSync(path,JSON.stringify(config))
-  const call=await stdio(t,dir,{MORE_T3_CONFIG:path},dir)
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path},{cwd:dir,client})
   const codex=await call('account_snapshot')
   assert.equal(codex.accounts.length,2)
   assert(codex.accounts.every(a=>a.source==='magpie'))

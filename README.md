@@ -1,6 +1,6 @@
 # More T3 Code Tools
 
-在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.2 包含 9 条命令和 10 个 MCP 工具。
+在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.3 包含 9 条命令和 10 个 MCP 工具。
 
 ## 直接安装
 
@@ -81,14 +81,14 @@ node install.js --apply
 
 - 每端从 T3 本机缓存中识别已安装、已启用、已登录且就绪的渠道。按驱动、服务端、登录账号和订阅工作区生成匿名标识。Codex 必须能区分工作区。其他驱动缺少稳定身份时可使用 T3 已提供的凭据指纹。缺少可靠身份的渠道计入 `unidentifiedCount`，不参与自动分配。无需手填跨设备账号对照表。
 - 同一订阅在多台设备、多个别名下共用一份额度，仍可通过各个兼容渠道执行。不同工作区分别计算。已采集到的满额记录也适用于其他设备，即使提供记录的设备当前很忙。模型专属窗口只限制对应模型。
-- 自动选账号时，先让本机 T3 刷新用量限制，再读取各订阅的余额和重置时间，最后采样机器负载。每次委派、预览或单独查询都会重新获取额度。通过本机 T3 CLI 建立最长 1 分钟的只读会话，请求用量页的 `server.refreshProviders`（`limitsOnly: true`、`fresh: true`），结束时撤销。仅连接本机回环地址，不重新登录、不兑换重置卡。
+- 自动选账号时，先让本机 T3 刷新用量限制，再读取各订阅的余额和重置时间，最后采样机器负载。每次委派、预览或单独查询都会重新获取额度。通过本机 T3 CLI 建立最长 1 分钟的只读会话，请求用量页的 `server.refreshProviders`（`limitsOnly: true`、`fresh: true`），结束时撤销。每次额度刷新最多等待 35 秒。仅连接本机回环地址，不重新登录、不兑换重置卡。
 - 只采用本轮更新且通过时效检查的读数。某个账号未更新、信息不完整或已满额时跳过它。若出现 `quota_refresh_failed`，请检查本机 T3 服务、CLI 路径和读取权限。没有可核实的候选时不提交任务。默认的 15 分钟上限仍适用于额度读数。
 - 只有显式设置 `accounts.magpiePath` 的安装才会使用对应的 Magpie CLI 查询 Codex 额度。默认直接使用 T3。
 - 先使用本批未用过的订阅。额度在 2 小时内重置或重置卡在 48 小时内过期时，优先选择时间最近的订阅。其次选有 5 小时窗口的订阅，再选其他订阅。同优先级按机器资源排序。并行准备时将上一次返回的 `usedProviderInstanceIds` 原样传给下一次请求，里面的标识代表已用订阅。`account.eligibleCount` 是去重后的可用订阅数，`account.reused` 标明本批是否复用。
 
 ### 跨设备采集与委派
 
-1. 每次重新调用采集器并原样传递 `context.localQuotaAt`。本机服务仅在本轮使用一次刚查到的额度。已配置 SSH 的远端由采集器调用 `account_snapshot({environmentId, driverKind})`。跨设备只传匿名标识、环境与渠道 ID、套餐和额度信息。不要读取或传输原始登录凭证、邮箱、工作区 ID 或 Cookie。
+1. 每次重新调用采集器并原样传递 `context.localQuotaAt`。本机服务仅在本轮使用一次刚查到的额度，等待其他设备时最多保留 120 秒。已配置 SSH 的远端由采集器调用 `account_snapshot({environmentId, driverKind})`。跨设备只传匿名标识、环境与渠道 ID、套餐和额度信息。不要读取或传输原始登录凭证、邮箱、工作区 ID 或 Cookie。
 2. 预览只比较已核实的候选，`missingAccountSnapshots` 列出缺少快照的设备。都缺失时返回 `account_probe_required`。仅预览不会启动子任务。
 3. 正式委派遇到 `account_probe_required` 时，任务尚未提交。按[委派技能](skills/more-t3code-delegate-task/SKILL.md)核验目标后，可通过原生 `delegate_task` 在每个缺失端执行一次本机 `account_snapshot({driverKind})`。每次原生探测会使用一次模型调用。核验环境及回执，用 `collectContext(tools, overrides, {delegate:true, accountSnapshots})` 重新采集，保留原设备和账号限制。远端查询结果仅限本轮预览和一次派发，最多保留 120 秒。下一项任务重新查询。机器数据在 15 秒内有效。
 4. 预览返回设备、渠道 `target.providerInstanceId`、套餐 `account.plan`、剩余额度 `account.windows` 和选择依据。按预览执行时传 `expectedTarget: preview.target` 和 `expectedAccountFingerprint: preview.account.fingerprint`。重新采样后目标或登录身份变化会返回 `selection_changed`，不会提供提交参数。

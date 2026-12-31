@@ -155,7 +155,7 @@ test("SQLite auto-discovery builds remote_then_local plan and blocks single-host
         remoteChild: {
           environmentId: "env-legion-win",
           threadId: "remote-thread-99",
-          label: "黄十七联想拯救者",
+          label: "Remote Windows device",
         },
       })
     );

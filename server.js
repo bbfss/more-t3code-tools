@@ -50,6 +50,9 @@ const overrides=z.strictObject({
 // incomplete rows without discarding the usable machines in the same sample.
 const row=z.object({
   providerInstanceIds:z.array(idSchema).optional(),
+  loginRequired:z.array(z.strictObject({providerInstanceId:idSchema,reason:z.enum([
+    'authorization_revoked','login_expired','login_required'
+  ])})).optional(),
   environmentId:idSchema,projectId:idSchema.optional(),compatible:z.boolean(),
   status:z.string().optional(),access:z.string().optional(),
   projectMatch:z.enum(['current','configured','repository']).optional(),
@@ -63,6 +66,9 @@ const fingerprint=z.string().regex(/^[a-f0-9]{24}$/)
 const accountSnapshot=z.strictObject({
   warning:z.literal('quota_refresh_failed').optional(),
   environmentId:idSchema,source:z.literal('local_t3_cache'),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
+  loginRequired:z.array(z.strictObject({driver:idSchema,providerInstanceId:idSchema,reason:z.enum([
+    'authorization_revoked','login_expired','login_required'
+  ])})).optional(),
   accounts:z.array(z.strictObject({
     fingerprint,driver:idSchema,providerInstanceId:idSchema,providerInstanceIds:z.array(idSchema).min(1),
     plan:idSchema.optional(),source:z.enum(['t3','magpie']).optional(),checkedAt:idSchema.nullable(),
@@ -76,6 +82,8 @@ const accountSnapshot=z.strictObject({
 })
 const context=z.object({
   localQuotaAt:idSchema.optional(),
+  loginRequired:z.array(z.strictObject({environmentId:idSchema,providerInstanceId:idSchema,
+    reason:z.enum(['authorization_revoked','login_expired','login_required'])})).optional(),
   accountSnapshots:z.array(accountSnapshot).optional(),
   accountMode:accountMode.optional(),
   account:z.strictObject({driverKind:idSchema.optional(),model:idSchema,options:z.record(idSchema,z.union([z.string(),z.boolean()]))}).optional(),

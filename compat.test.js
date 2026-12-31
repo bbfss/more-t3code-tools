@@ -803,6 +803,27 @@ test('account_snapshot returns local anonymous subscription identities only',asy
   assert(!JSON.stringify(result).includes('team-a'))
 })
 
+test('account_snapshot reports revoked installed channels separately from usable subscriptions',async t=>{
+  const dir=scratch(t),old=process.env.T3CODE_HOME
+  process.env.T3CODE_HOME=dir
+  t.after(()=>{if(old===undefined)delete process.env.T3CODE_HOME;else process.env.T3CODE_HOME=old})
+  mkdirSync(join(dir,'caches'))
+  writeFileSync(join(dir,'caches','codex-revoked.json'),JSON.stringify({
+    driver:'codex',instanceId:'codex-revoked',enabled:true,installed:true,status:'error',
+    message:'Your access token could not be refreshed because your refresh token was revoked.',
+    auth:{status:'unknown',workspaceId:'team-revoked',label:'ChatGPT Team Subscription',
+      email:'private@example.invalid'}
+  }))
+  const {localAccountSnapshot}=await import('./accounts.js')
+  const result=await localAccountSnapshot({},'desk','codex')
+  assert.deepEqual(result.accounts,[])
+  assert.deepEqual(result.loginRequired,[{
+    driver:'codex',providerInstanceId:'codex-revoked',reason:'authorization_revoked'
+  }])
+  assert(!JSON.stringify(result).includes('private@example.invalid'))
+  assert(!JSON.stringify(result).includes('team-revoked'))
+})
+
 test('peer snapshots deduplicate across names and keep every compatible alias without instanceMap',async t=>{
   const {collect,choose,config,state}=combinedFixture(t)
   const {localAccountSnapshot}=await import('./accounts.js')

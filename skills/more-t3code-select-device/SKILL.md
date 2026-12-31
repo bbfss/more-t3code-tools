@@ -7,6 +7,8 @@ description: 同时推荐设备和账号，显示套餐、5 小时及每周剩�
 
 每次自动选账号前重新调用 collectContext，保留返回的 localQuotaAt。工具先让 T3 刷新额度，再按各账号本轮更新的读数选择。预览后正式派发也要重新采集。远端探测结果只用于本次任务，下一项任务重新查询。quota_refresh_failed 表示 T3 额度刷新失败，请核对本机服务和 CLI，禁止用旧余额派发。
 
+预览若带有 loginRequired，明确标出需要恢复的渠道。按宿主现有登录恢复规则完成恢复后重新采集，不把登录失败误报为额度耗尽。
+
 读取 [context.js](../more-t3code-dashboard/context.js)。在 T3 宿主运行 `collectContext(tools, overrides, {delegate:true})`。默认 overrides 为 {}。指定设备时先通过 devices 和 t3_environment_links 核对唯一 environmentId，在采集选项和 auto_delegate 中都传入。每次重新采样，机器数据超过 15 秒即失效。
 
 仅保留满足项目、文件、工具、权限和任务资源要求的候选。以 t3_thread_list 的活跃项目为准，远端同时核验 CLI 与宿主链接可写。核实固定项目映射，或用分页 t3_project_list 唯一匹配仓库 canonicalKey 和 origin。禁止按同名、路径或相同项目 ID 猜测。不得把未核验项改为 compatible。

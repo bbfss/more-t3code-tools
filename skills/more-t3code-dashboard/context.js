@@ -38,6 +38,27 @@ function linkedStatus(link,now=Date.now()) {
   return link?.status??'unlinked'
 }
 
+function providerLoginReason(provider) {
+  const auth=provider?.auth??provider?.authentication??{}
+  const text=[provider?.message,provider?.error,provider?.status,provider?.constraints,
+    auth.message,auth.error,auth.status].flat().filter(v=>typeof v==='string').join(' ').toLowerCase()
+  if(/refresh[_ ]token[^\n]*(revok|invalid)|token[^\n]*(revok|invalid)[^\n]*refresh/.test(text))
+    return 'authorization_revoked'
+  if(/required[ _-]*login|login[ _-]*(required|expired)|sign[ _-]*in[^\n]*(again|required)|authorization[^\n]*(expired|revok)|access[ _-]*token[^\n]*(expired|revok)/.test(text))
+    return /expired/.test(text)?'login_expired':'login_required'
+}
+
+function providerLoginIssues(cap,driver,providerId) {
+  return cap.providers.filter(p=>p.driverKind===driver&&(!providerId||p.providerInstanceId===providerId))
+    .filter(p=>safeProviderId(p.providerInstanceId))
+    .map(p=>({providerInstanceId:p.providerInstanceId,reason:providerLoginReason(p)}))
+    .filter(p=>p.reason)
+}
+
+function safeProviderId(id) {
+  return typeof id==='string'&&id.length<=160&&!/[\x00-\x1f@/\\]/.test(id)
+}
+
 function supports(cap,source,overrides,providerId,modelId) {
   const providers=cap.providers.filter(p=>p.providerInstanceId===providerId)
   if(providers.length!==1) return false
@@ -167,12 +188,19 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     try {
       const cap=await call('orchestrator_capabilities',{...local?{}:{environmentId:id},search:modelId})
       if(cap.environmentId&&cap.environmentId!==id) return {...row,reason:'environment_mismatch'}
+      const loginIssues=providerLoginIssues(cap,driver,auto?undefined:providerId)
+      if(loginIssues.length) row.loginRequired=loginIssues
       if(auto) {
         const verified={driverKind:driver,options:account.options}
+        const blocked=new Set(loginIssues.map(issue=>issue.providerInstanceId))
         row.providerInstanceIds=cap.providers.filter(p=>p.driverKind===driver&&
           (local&&p.providerInstanceId===providerId||p.canRunCrossProviderChildTask===true)&&
-          supports(cap,source,verified,p.providerInstanceId,modelId)).map(p=>p.providerInstanceId)
-        if(!row.providerInstanceIds.length) return {...row,reason:'incompatible_provider'}
+          supports(cap,source,verified,p.providerInstanceId,modelId)&&
+          !blocked.has(p.providerInstanceId)).map(p=>p.providerInstanceId)
+        if(!row.providerInstanceIds.length)
+          return {...row,reason:loginIssues.length?'login_required':'incompatible_provider'}
+      } else if(loginIssues.length) {
+        return {...row,reason:'login_required'}
       } else if(!supports(cap,source,overrides,providerId,modelId)) return {...row,reason:'incompatible_provider'}
     } catch {return {...row,reason:'capability_unavailable'}}
     try {
@@ -183,6 +211,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   // Quota reads may take seconds. Keep them outside the machine freshness window.
   const accountSnapshots=[]
   let localQuotaAt
+  let localLoginRequired=[]
   if(auto) await Promise.all(candidates.map(async row=>{
     const id=row.environmentId
     if(!row.compatible) return
@@ -191,6 +220,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
         const local=await call('account_snapshot',{driverKind:driver})
         if(local.environmentId!==id||!Number.isFinite(Date.parse(local.checkedAt))) throw Error()
         localQuotaAt=local.checkedAt
+        localLoginRequired=local.loginRequired??[]
       } catch {
         row.compatible=false
         row.reason='quota_refresh_failed'
@@ -213,6 +243,16 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   }))
   if(candidates.some(r=>r.reason==='quota_refresh_failed')&&!candidates.some(r=>r.compatible))
     throw Error('quota_refresh_failed')
+  const loginRequired=[]
+  const addLogin=(environmentId,issues)=>{for(const issue of issues??[]) {
+    const key=JSON.stringify([environmentId,issue.providerInstanceId,issue.reason])
+    if(!loginRequired.some(v=>v.key===key)) loginRequired.push({key,environmentId,
+      providerInstanceId:issue.providerInstanceId,reason:issue.reason})
+  }}
+  for(const row of candidates) addLogin(row.environmentId,row.loginRequired)
+  addLogin(environmentId,localLoginRequired)
+  for(const snapshot of accountSnapshots) addLogin(snapshot.environmentId,snapshot.loginRequired)
+  const loginAlert=loginRequired.map(({key,...issue})=>issue)
   // Read metrics last. Ineligible devices may still have useful read-only data.
   const rows=await Promise.all(candidates.map(async row=>{
     if(row.status!=='reachable') return row
@@ -228,6 +268,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   return {environmentId,projectId:thread.projectId??undefined,sourceBound:bound,
     ...localQuotaAt?{localQuotaAt}:{},
     ...auto?{accountSnapshots}:{},
+    ...loginAlert.length?{loginRequired:loginAlert}:{},
     ...filter.accountMode||configured==='auto'||auto?{accountMode:mode}:{},...account?{account}:{},
     ...only?{requestedEnvironmentId:only}:{},...Object.keys(overrides).length?{overrides}:{},rows}
 }

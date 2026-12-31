@@ -183,6 +183,33 @@ function ready(c) {
   return c?.enabled===true&&c.installed===true&&c.status==='ready'&&c.auth?.status==='authenticated'
 }
 
+// T3 can leave a provider record installed while its refresh token has been
+// revoked. Keep this signal separate from quota readiness so the host can
+// route recovery instead of silently treating the account as missing.
+function loginReason(c) {
+  const auth=c?.auth??{}
+  const text=[c?.message,c?.error,auth.message,auth.error,auth.status,c?.status]
+    .filter(v=>typeof v==='string').join(' ').toLowerCase()
+  if(/refresh[_ ]token[^\n]*(revok|invalid)|token[^\n]*(revok|invalid)[^\n]*refresh/.test(text))
+    return 'authorization_revoked'
+  if(/required[ _-]*login|login[ _-]*(required|expired)|sign[ _-]*in[^\n]*(again|required)|authorization[^\n]*(expired|revok)|access[ _-]*token[^\n]*(expired|revok)/.test(text))
+    return /expired/.test(text)?'login_expired':'login_required'
+}
+
+function loginRequired(records,driverKind) {
+  const issues=[]
+  for(const [id,c] of records) {
+    if(driverKind&&c.driver!==driverKind||c.enabled!==true||c.installed!==true) continue
+    const reason=loginReason(c)
+    if(reason&&safeProviderId(id)) issues.push({driver:c.driver,providerInstanceId:id,reason})
+  }
+  return issues
+}
+
+function safeProviderId(id) {
+  return typeof id==='string'&&id.length<=160&&!/[\x00-\x1f@/\\]/.test(id)
+}
+
 function latest(previous,next) {
   if(previous?.full||!next) return previous
   if(!next.full&&previous?.windows?.length&&!next.windows.length) return previous
@@ -223,6 +250,7 @@ function groupedRecords(records,workspaces,accounts,now,refreshStartedAt) {
 export async function localAccountSnapshot(policy={},environmentId,driverKind,refreshStartedAt) {
   const {records,workspaces}=instances()
   if(driverKind) for(const [id,c] of records) if(c.driver!==driverKind) records.delete(id)
+  const loginIssues=loginRequired(records,driverKind)
   const quotas=[...records.values()].some(c=>c.driver==='codex'&&ready(c))?await readQuotas(policy):undefined
   const now=Date.now()
   const groups=groupedRecords(records,workspaces,quotas,now,refreshStartedAt)
@@ -238,7 +266,8 @@ export async function localAccountSnapshot(policy={},environmentId,driverKind,re
         id,kind,windowDurationMins,usedPercent,resetsAt,zeroSpendCap,modelIds})),
       ...(credits?.availableCount>0?{credits:{availableCount:credits.availableCount,nextExpiresAt:credits.nextExpiresAt}}:{})})
   }
-  return {environmentId,source:'local_t3_cache',checkedAt:new Date(now).toISOString(),unidentifiedCount,accounts}
+  return {environmentId,source:'local_t3_cache',checkedAt:new Date(now).toISOString(),unidentifiedCount,accounts,
+    ...(loginIssues.length?{loginRequired:loginIssues}: {})}
 }
 
 export function accountCandidates(rows,config,localId,context,used,now,accounts) {

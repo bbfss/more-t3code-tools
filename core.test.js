@@ -144,6 +144,38 @@ test('native bridge rejects stale snapshots, mismatched projects and unknown rem
   assert.throws(()=>prepare(registry,'a',discoverDevices('a',registry,()=>{throw Error()}),{...args,environmentId:'b'},100000))
   assert.throws(()=>prepare(registry,'a',live,{...args,clientRequestId:''},100000))
 })
+test('native preparation exposes an explicit login recovery signal instead of treating it as quota exhaustion',()=>{
+  const context={
+    projectId:'p',environmentId:'a',sourceBound:true,accountMode:'auto',
+    account:{driverKind:'mock',model:'tiny',options:{speed:'fast'}},
+    loginRequired:[{environmentId:'a',providerInstanceId:'revoked',reason:'authorization_revoked'}],
+    rows:[{environmentId:'a',projectId:'p',status:'reachable',compatible:false,
+      loginRequired:[{providerInstanceId:'revoked',reason:'authorization_revoked'}]}]
+  }
+  const r=prepare({a:{projectId:'p'}},'a',discoverDevices('a',{a:{projectId:'p'}},()=>[]),
+    {context,task:'read',dryRun:true})
+  assert.equal(r.status,'login_required')
+  assert.equal(r.submitted,false)
+  assert.deepEqual(r.loginRequired,[{
+    environmentId:'a',providerInstanceId:'revoked',reason:'authorization_revoked'
+  }])
+  assert(!r.next)
+})
+test('native preparation blocks a pinned channel whose provider is marked for login recovery',()=>{
+  const registry={a:{projectId:'p'}}
+  const context={
+    projectId:'p',environmentId:'a',sourceBound:true,accountMode:'inherit',
+    overrides:{driverKind:'mock',providerInstanceId:'revoked',model:'tiny',options:{speed:'fast'}},
+    loginRequired:[{environmentId:'a',providerInstanceId:'revoked',reason:'authorization_revoked'}],
+    rows:[{environmentId:'a',projectId:'p',status:'reachable',compatible:true,
+      providerInstanceIds:['revoked']}]
+  }
+  const r=prepare(registry,'a',discoverDevices('a',registry,()=>[]),
+    {context,task:'read',dryRun:false,clientRequestId:'pinned'})
+  assert.equal(r.status,'login_required')
+  assert.equal(r.submitted,false)
+  assert(!r.next)
+})
 test('remote metrics remain distinct from process coverage',()=>{
   const r=mergeLoad('a',[{environmentId:'a',processes:[]},{environmentId:'b',error:'snapshot_unavailable'}],context,registry,100000)
   assert.equal(r.devices[1].cpuCount,16)

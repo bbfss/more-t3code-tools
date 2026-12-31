@@ -86,10 +86,23 @@ export function prepare(config,localId,inventory,{context,task,title,environment
   const mode=accountMode??context.accountMode??config[localId]?.accounts?.mode??'inherit'
   const auto=mode==='auto'&&!context.overrides?.providerInstanceId
   if(auto!==!!context.account||context.accountMode&&context.accountMode!==mode) throw Error('account_context_mismatch')
+  const loginRequired=[...(context.loginRequired??[]),...context.rows.flatMap(row=>
+    (row.loginRequired??[]).map(issue=>({...issue,environmentId:row.environmentId})))]
+    .filter((issue,index,list)=>
+    list.findIndex(x=>x.environmentId===issue.environmentId&&
+      x.providerInstanceId===issue.providerInstanceId&&x.reason===issue.reason)===index)
+  const loginResult=loginRequired.length?{loginRequired}:{}
+  if(context.overrides?.providerInstanceId&&loginRequired.some(issue=>
+    issue.providerInstanceId===context.overrides.providerInstanceId&&
+    (!issue.environmentId||only===undefined||issue.environmentId===only)))
+    return {status:'login_required',submitted:false,...loginResult}
   let eligible=candidates
   if(auto) {
     const viable=candidates.filter(r=>select([r],now))
-    if(!viable.length) throw Error('no_compatible_target')
+    if(!viable.length) {
+      if(loginRequired.length) return {status:'login_required',submitted:false,...loginResult}
+      throw Error('no_compatible_target')
+    }
     const missing=viable.filter(r=>r.environmentId!==localId&&
       !context.accountSnapshots?.some(s=>s.environmentId===r.environmentId)&&
       (context.accountSnapshots||context.account.driverKind||config[r.environmentId]?.ssh?.length||!Object.keys(config[r.environmentId]?.instanceMap??{}).length))
@@ -103,21 +116,25 @@ export function prepare(config,localId,inventory,{context,task,title,environment
     } catch(e) {
       if(missing.length&&['quota_exhausted','account_unavailable','quota_unavailable_refresh_and_recollect'].includes(e.message))
         return {...pending,reason:e.message}
+      if(loginRequired.length&&e.message==='account_unavailable')
+        return {status:'login_required',submitted:false,...loginResult}
       throw e
     }
     if(missing.length) for(const r of eligible) r.choice.missingAccountSnapshots=missingAccountSnapshots
   }
+  if(!candidates.length&&loginRequired.length)
+    return {status:'login_required',submitted:false,...loginResult}
   const selected=select(eligible,now)
   if(!selected) throw Error('no_compatible_target')
   const {environmentId:id,projectId,score,sampledAt}=selected
   const target=makeTarget(id===localId,id,projectId,selected.choice?.target??context.overrides)
   const preview={...selected.choice,environmentId:id,projectId,score,target,expiresAt:sampledAt+15000}
-  if(dryRun) return {status:'preview',...preview}
+  if(dryRun) return {status:'preview',...loginResult,...preview}
   if(expectedTarget&&!isDeepStrictEqual(target,expectedTarget)||
      expectedAccountFingerprint&&preview.account?.fingerprint!==expectedAccountFingerprint)
     return {...preview,status:'selection_changed',submitted:false}
   if(!clientRequestId?.trim()) throw Error('request_id_required')
-  return {...preview,status:'native_dispatch_required',submitted:false,
+  return {...loginResult,...preview,status:'native_dispatch_required',submitted:false,
     next:{tool:'delegate_task',arguments:{task,title,clientRequestId,target,mode:'async',isolation:'shared'}}}
 }
 

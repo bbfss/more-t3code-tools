@@ -122,10 +122,15 @@ export function createFrameReader({ onTextMessage, onPing, onClose, onError }) {
 export function dispatchT3CommandsOverWs(
   { url, token, commands, timeoutMs = 30000, stopToDeleteSettleMs = 250 }
 ) {
-  if (!commands || commands.length === 0) {
-    return Promise.resolve([]);
-  }
+  if (!commands?.length) return Promise.resolve([]);
+  const requests = commands.map(command => ({
+    tag: "orchestration.dispatchCommand",
+    payload: { commandId: randomUUID(), ...command },
+  }));
+  return requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs });
+}
 
+function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs = 0 }) {
   return new Promise((resolvePromise, rejectPromise) => {
     const targetUrl = new URL("/ws", url);
     const isSecure = targetUrl.protocol === "https:" || targetUrl.protocol === "wss:";
@@ -207,8 +212,7 @@ export function dispatchT3CommandsOverWs(
         const payload = JSON.stringify({
           _tag: "Request",
           id: String(index),
-          tag: "orchestration.dispatchCommand",
-          payload: { commandId: randomUUID(), ...commands[index] },
+          ...requests[index],
           headers: [],
         });
         socket.write(encodeWebSocketFrame(0x01, Buffer.from(payload, "utf8")));
@@ -241,10 +245,10 @@ export function dispatchT3CommandsOverWs(
               return;
             }
             results.push(msg.exit.value);
-            const prevType = commands[index]?.type;
+            const prevType = requests[index].payload.type;
             index += 1;
-            if (index < commands.length) {
-              const nextType = commands[index]?.type;
+            if (index < requests.length) {
+              const nextType = requests[index].payload.type;
               if (
                 stopToDeleteSettleMs > 0 &&
                 prevType === "thread.stop" &&
@@ -278,6 +282,40 @@ export function dispatchT3CommandsOverWs(
 
     req.end();
   });
+}
+
+// Same read-only request as the T3 usage page. No command dispatch or model discovery.
+export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 12000 }) {
+  let sessionId;
+  const run = args => execT3Cli(cli, args, { timeout: 6000 });
+  try {
+    const origin = new URL(url);
+    if (!["http:", "https:"].includes(origin.protocol) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname) ||
+        origin.username || origin.password) throw new Error();
+    const session = JSON.parse(run([
+      "auth", "session", "issue", "--base-dir", baseDir,
+      "--scope", "orchestration:read", "--ttl", "1m", "--json",
+    ]));
+    sessionId = session.sessionId;
+    if (!sessionId || !session.token) throw new Error();
+    const startedAt = Date.now();
+    await requestOverWs({
+      url: origin.origin, token: session.token, timeoutMs,
+      requests: [{ tag: "server.refreshProviders", payload: { limitsOnly: true, fresh: true } }],
+    });
+    return startedAt;
+  } catch {
+    throw new Error("quota_refresh_failed");
+  } finally {
+    if (sessionId) {
+      try {
+        run(["auth", "session", "revoke", sessionId, "--base-dir", baseDir]);
+      } catch {
+        // The read-only session expires after one minute even if the CLI is unavailable.
+      }
+    }
+  }
 }
 
 export async function dispatchT3Commands({

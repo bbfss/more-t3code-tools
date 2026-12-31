@@ -4,11 +4,31 @@ import {homedir} from 'node:os'
 import {join,isAbsolute} from 'node:path'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual,promisify} from 'node:util'
+import {resolveT3Cli} from './cleanup/platform.js'
+import {refreshT3Limits} from './cleanup/ws-rpc.js'
 
 const hour=3600000
 const unavailable='quota_unavailable_refresh_and_recollect'
 
-// Only the local, explicitly configured CLI can provide a live quota snapshot.
+const t3Home=()=>process.env.T3CODE_HOME||join(homedir(),'.t3')
+
+// Share only a refresh that is still running. Sequential requests always query T3 again.
+let refreshing
+export async function refreshQuotas(policy,driverKind) {
+  if(policy?.magpiePath&&(driverKind==='codex'||!driverKind&&
+    ![...instances().records.values()].some(c=>c.driver!=='codex'&&ready(c)))) return
+  if(!refreshing) {
+    const baseDir=t3Home()
+    try {
+      const {origin}=JSON.parse(readFileSync(join(baseDir,'userdata','server-runtime.json'),'utf8'))
+      const cli=resolveT3Cli(process.env.T3CODE_CLI_PATH||'t3')
+      refreshing=refreshT3Limits({cli,baseDir,url:origin}).finally(()=>{refreshing=undefined})
+    } catch {throw Error('quota_refresh_failed')}
+  }
+  return refreshing
+}
+
+// Optional, explicit Codex quota source for installations that configured it.
 export async function readQuotas(policy) {
   if(!policy?.magpiePath) return
   if(!isAbsolute(policy.magpiePath)) throw Error(unavailable)
@@ -22,7 +42,7 @@ export async function readQuotas(policy) {
 }
 
 function instances() {
-  const dir=join(process.env.T3CODE_HOME||join(homedir(),'.t3'),'caches')
+  const dir=join(t3Home(),'caches')
   const records=new Map(),workspaces=new Map()
   let files
   try {files=readdirSync(dir,{withFileTypes:true})} catch {throw Error('account_cache_unavailable_refresh_and_recollect')}
@@ -170,7 +190,7 @@ function latest(previous,next) {
   return previous
 }
 
-function groupedRecords(records,workspaces,accounts,now) {
+function groupedRecords(records,workspaces,accounts,now,refreshStartedAt) {
   const groups=new Map()
   for(const [id,c] of records) {
     if(!ready(c)) continue
@@ -181,7 +201,9 @@ function groupedRecords(records,workspaces,accounts,now) {
     if(!groups.has(key)) groups.set(key,{fingerprint:key,driver:c.driver,plan:subscription(c.auth.label),ids:[]})
     const group=groups.get(key)
     group.ids.push(id)
-    group.sample=latest(group.sample,snapshot)
+    // T3 can successfully refresh other providers while leaving this one's old limits in place.
+    if(snapshot?.source!=='t3'||!refreshStartedAt||Date.parse(snapshot.checkedAt)>=refreshStartedAt)
+      group.sample=latest(group.sample,snapshot)
     group.plan=group.sample?.plan??group.plan
     // Keep T3 spend limits even if another alias or a Magpie reading supplies the quota.
     for(const w of c.usageLimits?.windows??[]) {
@@ -198,12 +220,12 @@ function groupedRecords(records,workspaces,accounts,now) {
   return groups
 }
 
-export async function localAccountSnapshot(policy={},environmentId,driverKind) {
+export async function localAccountSnapshot(policy={},environmentId,driverKind,refreshStartedAt) {
   const {records,workspaces}=instances()
   if(driverKind) for(const [id,c] of records) if(c.driver!==driverKind) records.delete(id)
   const quotas=[...records.values()].some(c=>c.driver==='codex'&&ready(c))?await readQuotas(policy):undefined
   const now=Date.now()
-  const groups=groupedRecords(records,workspaces,quotas,now)
+  const groups=groupedRecords(records,workspaces,quotas,now,refreshStartedAt)
   const accounts=[]
   const unidentifiedCount=[...records.values()].filter(c=>ready(c)&&!fingerprint(c)).length
   for(const {fingerprint,driver,plan,ids,sample} of groups.values()) {
@@ -228,7 +250,7 @@ export function accountCandidates(rows,config,localId,context,used,now,accounts)
   const policy=config[localId]?.accounts??{}
   if(driver==='codex'&&policy.magpiePath&&!accounts) throw Error(unavailable)
   const {records,workspaces}=instances()
-  const local=groupedRecords(records,workspaces,accounts,now)
+  const local=groupedRecords(records,workspaces,accounts,now,context.refreshStartedAt)
   const taken=new Set()
   for(const id of used) {
     const key=/^fp:[0-9a-f]{24}$/.test(id)?id.slice(3):fingerprint(records.get(id))

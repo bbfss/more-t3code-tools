@@ -211,8 +211,10 @@ export function execT3Cli(
     platform = process.platform,
     env = process.env,
     execFileSyncImpl = execFileSync,
+    timeout,
   } = {}
 ) {
   const spec = buildCliExecSpec(cli, args, { platform, env });
+  if (timeout !== undefined) spec.options.timeout = timeout;
   return execFileSyncImpl(spec.file, spec.args, spec.options);
 }

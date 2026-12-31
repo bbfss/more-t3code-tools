@@ -182,21 +182,37 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   }))
   // Quota reads may take seconds. Keep them outside the machine freshness window.
   const accountSnapshots=[]
+  let localQuotaAt
   if(auto) await Promise.all(candidates.map(async row=>{
     const id=row.environmentId
-    if(!row.compatible||id===environmentId) return
+    if(!row.compatible) return
+    if(id===environmentId) {
+      try {
+        const local=await call('account_snapshot',{driverKind:driver})
+        if(local.environmentId!==id||!Number.isFinite(Date.parse(local.checkedAt))) throw Error()
+        localQuotaAt=local.checkedAt
+      } catch {
+        row.compatible=false
+        row.reason='quota_refresh_failed'
+      }
+      return
+    }
     const saved=filter.accountSnapshots?.filter(s=>s.environmentId===id)??[]
     if(saved.length>1) throw Error('account_snapshot_invalid')
-    if(saved.length) {accountSnapshots.push(saved[0]);return}
-    if(!devices.get(id)?.accountPeer) return
-    try {
-      const snapshot=await call('account_snapshot',{environmentId:id,driverKind:driver})
-      if(snapshot.environmentId!==id) throw Error()
-      accountSnapshots.push(snapshot)
-    } catch {
-      row.reason='account_snapshot_unavailable'
+    if(devices.get(id)?.accountPeer) {
+      try {
+        const snapshot=await call('account_snapshot',{environmentId:id,driverKind:driver})
+        if(snapshot.environmentId!==id) throw Error()
+        accountSnapshots.push(snapshot)
+        return
+      } catch {
+        if(!saved.length) row.reason='account_snapshot_unavailable'
+      }
     }
+    if(saved.length) accountSnapshots.push(saved[0])
   }))
+  if(candidates.some(r=>r.reason==='quota_refresh_failed')&&!candidates.some(r=>r.compatible))
+    throw Error('quota_refresh_failed')
   // Read metrics last. Ineligible devices may still have useful read-only data.
   const rows=await Promise.all(candidates.map(async row=>{
     if(row.status!=='reachable') return row
@@ -210,6 +226,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     return {...row,compatible:false,reason:'snapshot_unavailable'}
   }))
   return {environmentId,projectId:thread.projectId??undefined,sourceBound:bound,
+    ...localQuotaAt?{localQuotaAt}:{},
     ...auto?{accountSnapshots}:{},
     ...filter.accountMode||configured==='auto'||auto?{accountMode:mode}:{},...account?{account}:{},
     ...only?{requestedEnvironmentId:only}:{},...Object.keys(overrides).length?{overrides}:{},rows}

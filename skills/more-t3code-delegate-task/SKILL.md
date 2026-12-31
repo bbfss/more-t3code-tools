@@ -5,6 +5,8 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 使用 $more-t3code-delegate-task 或 /skill:more-t3code-delegate-task。
 
+每次自动选账号前重新调用 collectContext，保留返回的 localQuotaAt。工具先让 T3 刷新额度，再按各账号本轮更新的读数选择。预览后正式派发也要重新采集。远端探测结果只用于本次任务，下一项任务重新查询。quota_refresh_failed 表示 T3 额度刷新失败，请核对本机服务和 CLI，禁止用旧余额派发。
+
 直接将入口后的自然语言作为任务，例如 $more-t3code-delegate-task 在 Mac 上检查当前项目的测试失败原因，只读并返回证据。忽略自动附加的技能文本。没有任务先询问要委派什么。写成子任务可独立理解的 task，保留范围、输入位置、限制和验收条件，禁止包含凭证。
 
 读取 [context.js](../more-t3code-dashboard/context.js)。在 T3 宿主运行 `collectContext(tools, overrides, {delegate:true})`。默认 overrides 为 {}。指定设备时先通过 devices 和 t3_environment_links 核对唯一 environmentId，在采集选项和 auto_delegate 中都传入。每次重新采样，机器数据超过 15 秒即失效。

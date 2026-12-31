@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {mkdtempSync,mkdirSync,readFileSync,readdirSync,writeFileSync,existsSync,rmSync,chmodSync} from 'node:fs'
-import {execFileSync} from 'node:child_process'
+import {execFile,execFileSync} from 'node:child_process'
+import {promisify} from 'node:util'
+import {createServer} from 'node:http'
+import {createHash} from 'node:crypto'
+import {createFrameReader,refreshT3Limits} from './cleanup/ws-rpc.js'
 import {runInNewContext} from 'node:vm'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -41,6 +45,7 @@ function fixture({config={},local=ids[0],members=ids,change=()=>{},cli=true}={})
     if(state.reject?.(name,id)) throw Error('unavailable')
     switch(name) {
       case 'devices': return inventory
+      case 'account_snapshot': return {environmentId:id,checkedAt:new Date().toISOString(),accounts:[]}
       case 't3_environment_links': return {environmentId:local,links:state.links}
       case 't3_thread_list': return state.thread
       case 'orchestrator_capabilities': return args.search?{providers:state.providers[id]}:state.source
@@ -317,13 +322,13 @@ test('a single same-name skill conflict prevents every write, including on an up
   assert.equal(readFileSync(file,'utf8'),'another package')
 })
 
-async function stdio(t,dir,extra={}) {
+async function stdio(t,dir,extra={},cwd=tmpdir()) {
   const c=new Client({name:'isolated-check',version:'1'})
   const {command,args}=registration.server
   const env={T3CODE_HOME:dir,T3CODE_CLI_PATH:join(dir,'unavailable-cli'),T3CODE_THREAD_ID:'',
     TOKEN_MONITOR_DIR:join(dir,'missing'),T3_MCP_URL:'',MORE_T3_CONFIG:'',...extra}
   t.after(()=>c.close())
-  await c.connect(new StdioClientTransport({command,args,cwd:tmpdir(),env,stderr:'ignore'}))
+  await c.connect(new StdioClientTransport({command,args,cwd,env,stderr:'ignore'}))
   return async(name,params={})=>{
     const result=await c.callTool({name,arguments:params})
     if(result.structuredContent) return result.structuredContent
@@ -442,6 +447,54 @@ test('zero weight, lost permissions and a missing explicit config file cannot si
   assert(!existsSync(file))
 })
 
+// Exercise the actual CLI -> loopback RPC -> cache read path without a user's T3 installation.
+async function quotaServer(t,dir,links=[]) {
+  const cli=join(dir,process.platform==='win32'?'mock t3.cmd':'mock t3')
+  const script=join(dir,'cli.cjs')
+  writeFileSync(cli,process.platform==='win32'?'@echo off\r\n@"'+process.execPath+'" "%~dp0cli.cjs" %*\r\n':
+    '#!/bin/sh\nexec "'+process.execPath+'" "$T3CODE_HOME/cli.cjs" "$@"\n')
+  chmodSync(cli,0o700)
+  writeFileSync(script,`
+    const args=process.argv.slice(2)
+    const fs=require('node:fs')
+    if(args[0]==='environment') console.log(JSON.stringify(${JSON.stringify(links)}))
+    else {
+      fs.appendFileSync(require('node:path').join(__dirname,'actions'),JSON.stringify(args)+'\\n')
+      if(args[2]==='issue') console.log(JSON.stringify({sessionId:'test-session',token:'test-only'}))
+    }`)
+  const state={cli,requests:0,skip:[],actions:()=>readFileSync(join(dir,'actions'),'utf8').trim().split('\n').map(s=>JSON.parse(s))}
+  const server=createServer()
+  server.on('upgrade',(req,socket)=>{
+    const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    assert.equal(req.headers.authorization,'Bearer test-only')
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n')
+    socket.on('data',createFrameReader({
+      onClose:()=>socket.end(),onPing:()=>{},onError:assert.fail,
+      onTextMessage(raw) {
+        const {id,tag,payload}=JSON.parse(raw)
+        assert.equal(tag,'server.refreshProviders')
+        assert.deepEqual(payload,{limitsOnly:true,fresh:true})
+        state.requests++
+        if(state.stall) return
+        if(!state.fail) for(const name of readdirSync(join(dir,'caches'))) {
+          if(state.skip.includes(name)) continue
+          const path=join(dir,'caches',name),c=JSON.parse(readFileSync(path))
+          c.usageLimits.checkedAt=new Date().toISOString()
+          writeFileSync(path,JSON.stringify(c))
+        }
+        const exit=state.fail?{_tag:'Failure',cause:'private-message'}:{_tag:'Success',value:{providers:[]}}
+        const frame=Buffer.from(JSON.stringify({_tag:'Exit',requestId:id,exit}))
+        socket.write(Buffer.concat([Buffer.from([129,frame.length]),frame]))
+      }
+    }))
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  state.url='http://127.0.0.1:'+server.address().port
+  writeFileSync(join(dir,'userdata','server-runtime.json'),JSON.stringify({origin:state.url}))
+  return state
+}
+
 function combinedFixture(t) {
   const dir=scratch(t),home=process.env.T3CODE_HOME
   process.env.T3CODE_HOME=dir
@@ -544,7 +597,8 @@ test('stdio supports automatic account selection, target pin and no dispatch on 
   writeFileSync(join(dir,'userdata','environment-id'),'desk')
   const path=join(dir,'config.json')
   writeFileSync(path,JSON.stringify(config))
-  const call=await stdio(t,dir,{MORE_T3_CONFIG:path})
+  const rpc=await quotaServer(t,dir)
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path,T3CODE_CLI_PATH:rpc.cli})
   assert.equal((await call('devices')).accountMode,'auto')
   const context=await collect('desk')
   const preview=await call('auto_delegate',{task:'preview',context})
@@ -557,6 +611,68 @@ test('stdio supports automatic account selection, target pin and no dispatch on 
   assert(!changed.next)
   save('b',[window(300,20),window(10080,100)])
   assert.equal((await call('auto_delegate',{...task,context})).error,'quota_exhausted')
+  assert.equal(rpc.requests,4)
+})
+
+test('a successful T3 refresh cannot lend old quota to a provider that did not update',async t=>{
+  const {dir,collect,save,window,date}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const rpc=await quotaServer(t,dir)
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:rpc.cli})
+  const context=await collect('desk')
+  save('b',[],{usageLimits:{checkedAt:date(-3600000),windows:[window(300,40,4),window(10080,20)]}})
+  rpc.skip=['a.json']
+  const result=await call('auto_delegate',{...task,context})
+  assert.equal(result.account.eligibleCount,1)
+  assert.equal(result.target.providerInstanceId,'b')
+  rpc.skip.push('b.json')
+  const blocked=await call('auto_delegate',{...task,context})
+  assert.equal(blocked.error,'quota_unavailable_refresh_and_recollect')
+  assert(!blocked.next)
+  const snap=await call('account_snapshot',{driverKind:'codex'})
+  assert(snap.accounts.every(a=>a.checkedAt===null&&!a.windows.length))
+})
+
+test('a failed native refresh stops dispatch and revokes the scoped read session',async t=>{
+  const {dir,collect}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const rpc=await quotaServer(t,dir)
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:rpc.cli})
+  rpc.fail=true
+  const context=await collect('desk')
+  assert.deepEqual(await call('auto_delegate',{...task,context}),{error:'quota_refresh_failed'})
+  assert.deepEqual(await call('account_snapshot'),{error:'quota_refresh_failed'})
+  const actions=rpc.actions()
+  assert.deepEqual(actions.map(a=>a[2]),['issue','revoke','issue','revoke'])
+  assert.deepEqual(actions[0].slice(5),['--scope','orchestration:read','--ttl','1m','--json'])
+  assert.equal(actions[1][3],'test-session')
+  rpc.fail=false
+  assert.equal((await call('auto_delegate',{...task,context})).account.eligibleCount,2)
+})
+
+test('refresh stays on loopback and closes a stalled request without disclosing its output',async t=>{
+  const {dir}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  const rpc=await quotaServer(t,dir)
+  const refresh=url=>refreshT3Limits({url,baseDir:dir,cli:rpc.cli,timeoutMs:150})
+  for(const url of ['http://other.invalid','http://localhost@remote.invalid','http://user@127.0.0.1'])
+    await assert.rejects(refresh(url),/^Error: quota_refresh_failed$/)
+  assert(!existsSync(join(dir,'actions')))
+  rpc.stall=true
+  await assert.rejects(refresh(rpc.url),/^Error: quota_refresh_failed$/)
+  assert.deepEqual(rpc.actions().map(a=>a[2]),['issue','revoke'])
+})
+
+test('failed local refresh leaves only verified remote candidates, never an old local reading',async t=>{
+  const {state,tools}=combinedFixture(t)
+  state.reject=name=>name==='account_snapshot'
+  await assert.rejects(collectContext(tools,{},{environmentId:'desk',delegate:true}),/quota_refresh_failed/)
+  const {rows}=await collectContext(tools,{},{delegate:true})
+  assert.equal(rows[0].compatible,false)
+  assert.equal(rows[0].reason,'quota_refresh_failed')
+  assert.equal(rows[1].compatible,true)
 })
 
 test('an ineligible unmapped workspace cannot lend its quota to a sibling',async t=>{
@@ -597,6 +713,27 @@ test('Magpie configuration does not fall back to the cached allowance when the C
   const result=await call('auto_delegate',{...task,context:await collect('desk')})
   assert.equal(result.error,'quota_unavailable_refresh_and_recollect')
   assert(!result.next)
+})
+
+test('an explicit Codex source still works without a local T3 runtime in a multi-driver query',async t=>{
+  const {dir,config,quote,save,window}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const data=JSON.stringify([quote('a',14),quote('b',10)])
+  writeFileSync(join(dir,'accounts'),'console.log('+JSON.stringify(data)+')')
+  config.desk.accounts.magpiePath=process.execPath
+  const path=join(dir,'config.json')
+  writeFileSync(path,JSON.stringify(config))
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path},dir)
+  const codex=await call('account_snapshot')
+  assert.equal(codex.accounts.length,2)
+  assert(codex.accounts.every(a=>a.source==='magpie'))
+  assert.equal(codex.warning,undefined)
+  save('c',[window(300,20)],{driver:'other'})
+  const mixed=await call('account_snapshot')
+  assert.equal(mixed.warning,'quota_refresh_failed')
+  assert.deepEqual(mixed.accounts,codex.accounts)
+  assert.deepEqual(await call('account_snapshot',{driverKind:'other'}),{error:'quota_refresh_failed'})
 })
 
 test('one subscription across machines and aliases keeps all devices but only one allowance',async t=>{
@@ -840,6 +977,7 @@ test('automatic SSH peer collection checks environment and does not probe on inh
   peer.accounts.forEach((a,i)=>{a.providerInstanceId=i?'west':'east';a.providerInstanceIds=[a.providerInstanceId]})
   let probes=0
   const native=new Proxy(tools,{get:(t,k)=>k.endsWith('__account_snapshot')?async args=>{
+    if(!args.environmentId) return t[k](args)
     probes++
     assert.equal(args.environmentId,'mini')
     return {structuredContent:peer}
@@ -849,6 +987,10 @@ test('automatic SSH peer collection checks environment and does not probe on inh
   assert.equal(probes,0)
   assert.equal(choose(await collect()).environmentId,'mini')
   assert.equal(probes,1)
+  const saved={...peer,checkedAt:new Date(0).toISOString()}
+  const latest=await collectContext(native,{},{delegate:true,accountSnapshots:[saved]})
+  assert.equal(probes,2)
+  assert.deepEqual(latest.accountSnapshots,[peer])
   peer.environmentId='another'
   const failed=await collect()
   assert.equal(failed.rows[1].reason,'account_snapshot_unavailable')
@@ -886,11 +1028,7 @@ test('stdio account_snapshot and auto_delegate round trip without account mappin
   delete config.mini.instanceMap
   mkdirSync(join(dir,'userdata'))
   writeFileSync(join(dir,'userdata','environment-id'),'desk')
-  const cli=join(dir,process.platform==='win32'?'peer t3.cmd':'peer t3')
-  writeFileSync(join(dir,'links.json'),JSON.stringify(state.links))
-  writeFileSync(cli,process.platform==='win32'?'@echo off\r\ntype "%~dp0links.json"\r\n':
-    '#!/bin/sh\ncat "$T3CODE_HOME/links.json"\n')
-  chmodSync(cli,0o700)
+  const {cli}=await quotaServer(t,dir,state.links)
   const conf=join(dir,'config.json')
   writeFileSync(conf,JSON.stringify(config))
   const call=await stdio(t,dir,{T3CODE_CLI_PATH:cli,MORE_T3_CONFIG:conf})
@@ -914,6 +1052,15 @@ test('stdio account_snapshot and auto_delegate round trip without account mappin
   assert.equal(dispatch.status,'native_dispatch_required')
   assert.deepEqual(dispatch.next.arguments.target,result.target)
   assert(!/fingerprint|private-|accountSnapshots|windows/.test(JSON.stringify(dispatch.next)))
+  const repeat=await call('auto_delegate',{...task,clientRequestId:'second',context})
+  assert.equal(repeat.status,'account_probe_required')
+  assert.deepEqual(repeat.missingAccountSnapshots,['mini'])
+  assert(!repeat.next)
+  const fresh=await call('account_snapshot',{driverKind:'codex'})
+  snap.checkedAt=fresh.checkedAt
+  snap.accounts.forEach((a,i)=>{a.checkedAt=fresh.accounts[i].checkedAt})
+  const next=await call('auto_delegate',{...task,clientRequestId:'second',context})
+  assert.equal(next.status,'native_dispatch_required')
 })
 
 test('new collectors never use an old mapping in place of an unverified peer',async t=>{
@@ -934,12 +1081,18 @@ test('read-only worker verifies its own environment before emitting the snapshot
   const {dir}=combinedFixture(t)
   mkdirSync(join(dir,'userdata'))
   writeFileSync(join(dir,'userdata','environment-id'),'desk')
-  const run=environmentId=>execFileSync(process.execPath,[join(root,'server.js'),'--peer'],{
-    env:{...process.env,T3CODE_HOME:dir,MORE_T3_CONFIG:''},encoding:'utf8',
-    input:JSON.stringify({action:'account_snapshot',environmentId})
-  })
-  assert.throws(()=>run('mini'))
-  assert.equal(JSON.parse(run('desk')).accounts.length,2)
+  const rpc=await quotaServer(t,dir)
+  const run=environmentId=>{
+    const result=promisify(execFile)(process.execPath,[join(root,'server.js'),'--peer'],{
+      env:{...process.env,T3CODE_HOME:dir,T3CODE_CLI_PATH:rpc.cli,MORE_T3_CONFIG:''},encoding:'utf8'
+    })
+    result.child.stdin.end(JSON.stringify({action:'account_snapshot',environmentId}))
+    return result
+  }
+  await assert.rejects(run('mini'))
+  assert.equal(rpc.requests,0)
+  assert.equal(JSON.parse((await run('desk')).stdout).accounts.length,2)
+  assert.equal(rpc.requests,1)
 })
 
 test('agent setup installs nine commands under the active profile without copying session data', t=>{
@@ -979,12 +1132,13 @@ test('agent setup installs nine commands under the active profile without copyin
   assert(!existsSync(other))
 })
 
-test('fresh native sessions select current T3 subscriptions without a config, CLI, Magpie or SSH',async t=>{
+test('fresh native sessions refresh before measuring load without a config, Magpie or SSH',async t=>{
   const {dir,tools,inventory,state}=combinedFixture(t)
   delete inventory.accountMode
   mkdirSync(join(dir,'userdata'))
   writeFileSync(join(dir,'userdata','environment-id'),'desk')
-  const call=await stdio(t,dir)
+  const rpc=await quotaServer(t,dir)
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:rpc.cli})
   const service={mcp__t3_code__t3_environment_links:async()=>({structuredContent:{environmentId:'desk',links:[]}})}
   for(const name of ['t3_thread_list','orchestrator_capabilities','t3_environment_read'])
     service['mcp__t3_code__'+name]=tools['mcp__t3_code__'+name]
@@ -992,17 +1146,21 @@ test('fresh native sessions select current T3 subscriptions without a config, CL
     service['mcp__my_tools__'+name]=async args=>({structuredContent:await call(name,args)})
   const collect=(overrides={},filter={})=>collectContext(service,overrides,{delegate:true,...filter})
   const context=await collect()
+  assert.equal(rpc.requests,1)
+  assert(Date.parse(context.localQuotaAt)<=context.rows[0].sampledAt)
   assert.equal(context.accountMode,'auto')
   assert.equal(context.account.driverKind,'codex')
   assert.equal(context.rows.length,1)
   assert(context.sourceBound)
   const preview=await call('auto_delegate',{context,task:'dry-run'})
+  assert.equal(rpc.requests,1)
   assert.equal(preview.status,'preview')
   assert.equal(preview.account.source,'t3')
   assert.equal(preview.account.eligibleCount,2)
   assert.equal(preview.target.providerInstanceId,'a')
   assert.equal(preview.next,undefined)
   const second=await call('auto_delegate',{context,task:'again',usedProviderInstanceIds:preview.usedProviderInstanceIds})
+  assert.equal(rpc.requests,2)
   assert.equal(second.target.providerInstanceId,'b')
   const pinned=await collect({providerInstanceId:'b'})
   assert(!pinned.account)

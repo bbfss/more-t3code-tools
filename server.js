@@ -1,4 +1,4 @@
-import {localAccountSnapshot,readQuotas} from './accounts.js'
+import {localAccountSnapshot,readQuotas,refreshQuotas} from './accounts.js'
 import {writable} from './skills/more-t3code-dashboard/context.js'
 import {login} from './oauth.js'
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -61,6 +61,7 @@ const row=z.object({
 })
 const fingerprint=z.string().regex(/^[a-f0-9]{24}$/)
 const accountSnapshot=z.strictObject({
+  warning:z.literal('quota_refresh_failed').optional(),
   environmentId:idSchema,source:z.literal('local_t3_cache'),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
   accounts:z.array(z.strictObject({
     fingerprint,driver:idSchema,providerInstanceId:idSchema,providerInstanceIds:z.array(idSchema).min(1),
@@ -74,6 +75,7 @@ const accountSnapshot=z.strictObject({
   }))
 })
 const context=z.object({
+  localQuotaAt:idSchema.optional(),
   accountSnapshots:z.array(accountSnapshot).optional(),
   accountMode:accountMode.optional(),
   account:z.strictObject({driverKind:idSchema.optional(),model:idSchema,options:z.record(idSchema,z.union([z.string(),z.boolean()]))}).optional(),
@@ -81,10 +83,61 @@ const context=z.object({
   requestedEnvironmentId:idSchema.optional(),rows:z.array(row).max(1000)
 })
 const limit=z.number().int().min(1).max(30).default(5)
+let preparedQuota
+async function refreshedSnapshot(id,driverKind) {
+  const policy=config?.[id]?.accounts
+  let startedAt
+  try {startedAt=await refreshQuotas(policy,driverKind)}
+  catch(error) {
+    if(driverKind||!policy?.magpiePath) throw error
+    const codex=await localAccountSnapshot(policy,id,'codex')
+    if(!codex.accounts.length) throw error
+    return {...codex,warning:'quota_refresh_failed'}
+  }
+  const snapshot=await localAccountSnapshot(policy,id,driverKind,startedAt)
+  if(startedAt) preparedQuota={id,driverKind,startedAt,checkedAt:snapshot.checkedAt}
+  return snapshot
+}
+
+async function delegationQuotas(id,ctx) {
+  if(!ctx.account) return
+  const driver=ctx.account.driverKind??'codex'
+  const policy=config[id]?.accounts
+  if(driver==='codex'&&policy?.magpiePath) return readQuotas(policy)
+  // The collector refreshes before sampling machine load. Consume that local read once.
+  // A direct MCP request or a reused context must get its own refresh.
+  const prior=preparedQuota
+  if(prior&&prior.id===id&&prior.driverKind===driver&&prior.checkedAt===ctx.localQuotaAt&&
+     Date.now()-Date.parse(prior.checkedAt)<=15000) {
+    preparedQuota=undefined
+    ctx.refreshStartedAt=prior.startedAt
+  } else if(ctx.rows.some(row=>row.compatible&&(row.environmentId===id||
+    !ctx.accountSnapshots&&!ctx.account.driverKind&&config[row.environmentId]?.instanceMap))) {
+    ctx.refreshStartedAt=await refreshQuotas(policy,driver)
+  }
+}
+
+// A native peer probe can cover preview and one dispatch, never a second task.
+const usedPeerReads=new Map()
+function prepareDelegation(id,inventory,args,accounts) {
+  const ctx=args.context
+  if(ctx.accountSnapshots) ctx.accountSnapshots=ctx.accountSnapshots.filter(s=>{
+    const last=usedPeerReads.get(s.environmentId)
+    return last===undefined||Date.parse(s.checkedAt)>last
+  })
+  const result=prepare(config,id,inventory,args,Date.now(),accounts)
+  if(ctx.account&&result.status==='native_dispatch_required') {
+    for(const s of ctx.accountSnapshots??[]) {
+      if(ctx.rows.some(row=>row.environmentId===s.environmentId&&row.compatible))
+        usedPeerReads.set(s.environmentId,Date.parse(s.checkedAt))
+    }
+  }
+  return result
+}
 async function worker(q) {
   if(!config) throw Error('invalid_configuration')
   if(q.environmentId!==await identity()) throw Error('target_mismatch')
-  if(q.action==='account_snapshot') return localAccountSnapshot(config[q.environmentId]?.accounts,q.environmentId,idSchema.optional().parse(q.driverKind))
+  if(q.action==='account_snapshot') return refreshedSnapshot(q.environmentId,idSchema.optional().parse(q.driverKind))
   if(q.action==='snapshot') return snapshot(limit.parse(q.limit))
   if(!['preview','children','remote'].includes(q.action)) throw Error('invalid_peer_request')
   return localCleaner(q)
@@ -146,10 +199,10 @@ if(process.argv[2]==='--peer') {
     return {status:'starting_or_pending',next:'oauth_status'}
   },false)
   tool('token_usage','Local TokenMonitor archive totals and latest quota samples. pp is percentage points. No account names.',{},()=>tokens())
-  tool('account_snapshot','Read pseudonymous subscription identities, channel aliases and quota windows locally or through a configured SSH peer.',
+  tool('account_snapshot','Refresh T3 subscription limits and read pseudonymous accounts locally or through a configured SSH peer.',
     {environmentId:idSchema.optional(),driverKind:idSchema.optional()},async ({environmentId,driverKind})=>{
       const id=await identity(true)
-      if(!environmentId||environmentId===id) return localAccountSnapshot(config?.[id]?.accounts,id,driverKind)
+      if(!environmentId||environmentId===id) return refreshedSnapshot(id,driverKind)
       const inventory=discoverDevices(id,config??{})
       const device=inventory.devices.find(d=>d.environmentId===environmentId)
       if(!device?.accountPeer||device.status!=='reachable'||!writable(device.access)) throw Error('peer_not_configured')
@@ -206,8 +259,8 @@ if(process.argv[2]==='--peer') {
       if(a.context) {
         if(a.overrides) throw Error('use_context_overrides')
         const id=await identity()
-        const accounts=a.context.account&&(a.context.account.driverKind??'codex')==='codex'?await readQuotas(config[id]?.accounts):undefined
-        return prepare(config,id,discoverDevices(id,config),a,Date.now(),accounts)
+        const accounts=await delegationQuotas(id,a.context)
+        return prepareDelegation(id,discoverDevices(id,config),a,accounts)
       }
       if(a.expectedTarget||a.expectedAccountFingerprint) throw Error('native_context_required')
       if(a.accountMode==='auto') throw Error('bridge_auto_account_unsupported')

@@ -7,7 +7,7 @@ description: 根据设备负载和订阅剩余额度自动选择执行设备与�
 
 每次自动选账号前重新调用 collectContext，保留返回的 localQuotaAt。工具先让 T3 刷新额度，再按各账号本轮更新的读数选择。预览后正式派发也要重新采集。远端探测结果只用于本次任务，下一项任务重新查询。quota_refresh_failed 表示 T3 额度刷新失败，请核对本机服务和 CLI，禁止用旧余额派发。
 
-若 context 或 auto_delegate 返回 loginRequired，先按宿主现有登录恢复规则处理列出的渠道，再重新采集。登录恢复只针对列出的设备、渠道和工作区，完成前不得把该渠道当作可用，也不得用未核实的账号替代。
+收到 `loginRecoveryPrompt` 或 `loginRequired` 时，即使已选中健康账号，也要主动告知用户受影响的设备、渠道和原因。刷新令牌被撤销或失效需要重新登录。仅查询或预览时只提醒。实际委派时按宿主授权规则发起或续接一次官方恢复，需本人验证时立即告知入口。避免重复派发。恢复后在原设备核实账号、工作区和额度，再使用该渠道。
 
 按[任务委派](../more-t3code-delegate-task/SKILL.md)执行，复用[采集脚本](../more-t3code-dashboard/context.js)。本入口明确请求自动选择账号，在采集选项和 auto_delegate 请求中都传 accountMode="auto"。用户明确要求沿用当前渠道时改用 "inherit"，固定渠道时传 overrides.providerInstanceId 并保留模型和选项。指定设备时始终限定该设备。
 

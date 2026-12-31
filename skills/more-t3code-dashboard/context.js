@@ -48,8 +48,8 @@ function providerLoginReason(provider) {
     return /expired/.test(text)?'login_expired':'login_required'
 }
 
-function providerLoginIssues(cap,driver,providerId) {
-  return cap.providers.filter(p=>p.driverKind===driver&&(!providerId||p.providerInstanceId===providerId))
+function providerLoginIssues(cap,driver) {
+  return cap.providers.filter(p=>p.driverKind===driver)
     .filter(p=>safeProviderId(p.providerInstanceId))
     .map(p=>({providerInstanceId:p.providerInstanceId,reason:providerLoginReason(p)}))
     .filter(p=>p.reason)
@@ -188,7 +188,8 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     try {
       const cap=await call('orchestrator_capabilities',{...local?{}:{environmentId:id},search:modelId})
       if(cap.environmentId&&cap.environmentId!==id) return {...row,reason:'environment_mismatch'}
-      const loginIssues=providerLoginIssues(cap,driver,auto?undefined:providerId)
+      const targetDriver=driver??cap.providers.find(p=>p.providerInstanceId===providerId)?.driverKind
+      const loginIssues=providerLoginIssues(cap,targetDriver)
       if(loginIssues.length) row.loginRequired=loginIssues
       if(auto) {
         const verified={driverKind:driver,options:account.options}
@@ -199,7 +200,7 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
           !blocked.has(p.providerInstanceId)).map(p=>p.providerInstanceId)
         if(!row.providerInstanceIds.length)
           return {...row,reason:loginIssues.length?'login_required':'incompatible_provider'}
-      } else if(loginIssues.length) {
+      } else if(loginIssues.some(issue=>issue.providerInstanceId===providerId)) {
         return {...row,reason:'login_required'}
       } else if(!supports(cap,source,overrides,providerId,modelId)) return {...row,reason:'incompatible_provider'}
     } catch {return {...row,reason:'capability_unavailable'}}

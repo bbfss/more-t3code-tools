@@ -63,7 +63,9 @@ const row=z.object({
   }).optional()
 })
 const fingerprint=z.string().regex(/^[a-f0-9]{24}$/)
+const loginRecoveryPrompt='已检测到需要重新登录的渠道。刷新令牌被撤销或失效时，刷新额度无法恢复登录。即使已选中其他账号，也要主动告知用户 loginRequired 中的设备、渠道和原因。暂停使用失效渠道，按宿主授权规则发起或续接一次官方登录恢复，避免重复派发。仅查询或预览时只提醒。需本人验证时立即说明操作入口。恢复后在原设备核对账号、工作区和额度。'
 const accountSnapshot=z.strictObject({
+  loginRecoveryPrompt:z.string().optional(),
   warning:z.literal('quota_refresh_failed').optional(),
   environmentId:idSchema,source:z.literal('local_t3_cache'),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
   loginRequired:z.array(z.strictObject({driver:idSchema,providerInstanceId:idSchema,reason:z.enum([
@@ -184,7 +186,10 @@ if(process.argv[2]==='--peer') {
       try {
         if(!config&&!['token_usage','oauth_login','oauth_status','select_device','account_snapshot'].includes(name))
           throw Error('invalid_configuration')
-        const data=await fn(args)
+        const result=await fn(args)
+        const data=result.loginRequired?.length
+          ?{loginRecoveryPrompt,loginRequired:result.loginRequired,...result}
+          :result
         return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]}
       } catch(e) {
         const code=/^[a-z][a-z_]{2,70}$/.test(e.message)?e.message:'operation_failed'

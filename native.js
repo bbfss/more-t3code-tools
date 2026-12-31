@@ -107,7 +107,7 @@ export function prepare(config,localId,inventory,{context,task,title,environment
       !context.accountSnapshots?.some(s=>s.environmentId===r.environmentId)&&
       (context.accountSnapshots||context.account.driverKind||config[r.environmentId]?.ssh?.length||!Object.keys(config[r.environmentId]?.instanceMap??{}).length))
     const missingAccountSnapshots=missing.map(r=>r.environmentId)
-    const pending={status:'account_probe_required',submitted:false,missingAccountSnapshots}
+    const pending={...loginResult,status:'account_probe_required',submitted:false,missingAccountSnapshots}
     if(missing.length&&(!dryRun||missing.length===viable.length)) return pending
     try {
       const accountSnapshots=context.accountSnapshots?.filter(s=>sources.has(s.environmentId))
@@ -132,7 +132,7 @@ export function prepare(config,localId,inventory,{context,task,title,environment
   if(dryRun) return {status:'preview',...loginResult,...preview}
   if(expectedTarget&&!isDeepStrictEqual(target,expectedTarget)||
      expectedAccountFingerprint&&preview.account?.fingerprint!==expectedAccountFingerprint)
-    return {...preview,status:'selection_changed',submitted:false}
+    return {...loginResult,...preview,status:'selection_changed',submitted:false}
   if(!clientRequestId?.trim()) throw Error('request_id_required')
   return {...loginResult,...preview,status:'native_dispatch_required',submitted:false,
     next:{tool:'delegate_task',arguments:{task,title,clientRequestId,target,mode:'async',isolation:'shared'}}}

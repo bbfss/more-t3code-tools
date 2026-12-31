@@ -595,6 +595,47 @@ test('filters capabilities and ranks subscription reset time before device score
   assert.equal(choose(context,undefined,{environmentId:'mini'}).status,'account_probe_required')
 })
 
+test('MCP prompts for re-login even when a healthy channel is selected',async t=>{
+  const {dir,config,collect,save,state,tools}=combinedFixture(t)
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const path=join(dir,'config.json')
+  writeFileSync(path,JSON.stringify(config))
+  const rpc=await quotaServer(t,dir,state.links)
+  const client=stdioClient(t)
+  const call=await stdio(t,dir,{MORE_T3_CONFIG:path,T3CODE_CLI_PATH:rpc.cli},{client})
+  assert.equal((await call('account_snapshot')).loginRecoveryPrompt,undefined)
+  const message='Your refresh token was revoked. private@example.invalid'
+  save('revoked',[],{status:'error',message})
+  state.providers.desk.push({...state.providers.desk[0],providerInstanceId:'revoked',
+    canRunChildTask:false,constraints:[message]})
+  const snap=await call('account_snapshot')
+  assert.match(snap.loginRecoveryPrompt,/重新登录/)
+  assert.equal(snap.loginRequired[0].reason,'authorization_revoked')
+  const context=await collect('desk')
+  const raw=await client.callTool({name:'auto_delegate',arguments:{task:'preview',context}})
+  const preview=raw.structuredContent
+  assert.deepEqual(JSON.parse(raw.content[0].text),preview)
+  assert.equal(Object.keys(preview)[0],'loginRecoveryPrompt')
+  assert.equal(preview.target.providerInstanceId,'a')
+  assert.deepEqual(preview.loginRequired,[{environmentId:'desk',providerInstanceId:'revoked',
+    reason:'authorization_revoked'}])
+  assert(!JSON.stringify(preview).includes('private@example.invalid'))
+  const pinned=await collect('desk',{providerInstanceId:'b'})
+  const dispatch=await call('auto_delegate',{...task,context:pinned})
+  assert.equal(dispatch.next.arguments.target.providerInstanceId,'b')
+  assert(!JSON.stringify(dispatch.next).includes('loginRecoveryPrompt'))
+  const changed=await call('auto_delegate',{...task,context,expectedTarget:dispatch.target})
+  assert.equal(changed.status,'selection_changed')
+  const blocked=await call('auto_delegate',{...task,context:await collect('desk',{providerInstanceId:'revoked'})})
+  assert.equal(blocked.status,'login_required',JSON.stringify(blocked))
+  assert(!blocked.next)
+  const pending=await call('auto_delegate',{...task,context:await collectContext(tools,{},{delegate:true})})
+  assert.equal(pending.status,'account_probe_required')
+  for(const r of [preview,dispatch,changed,blocked,pending])
+    assert.equal(r.loginRecoveryPrompt,snap.loginRecoveryPrompt)
+})
+
 test('stdio supports automatic account selection, target pin and no dispatch on quota errors',async t=>{
   const {dir,config,collect,save,window}=combinedFixture(t)
   mkdirSync(join(dir,'userdata'))

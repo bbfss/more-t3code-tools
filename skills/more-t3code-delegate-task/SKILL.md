@@ -15,7 +15,7 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 原生会话未配置时自动选账号。已配置 accounts.mode 时遵循该设置，自动委派入口传入的明确选择优先。用户明确要求自动选择或沿用当前渠道时，在采集选项和 auto_delegate 请求中都传 accountMode="auto" 或 "inherit"。用户固定渠道时在采集前传 overrides.providerInstanceId。保留采集结果中的 account、accountMode、overrides、accountSnapshots 和每台设备的 providerInstanceIds。候选必须支持子任务、指定模型、选项和必要的跨渠道权限。自动模式只使用已核实身份且当前模型各适用窗口均有余量的订阅。禁止按同名猜账号、改用继承模式或自动兑卡。
 
-context.loginRequired 或结果中的 loginRequired 表示 T3 已明确报告某个渠道需要登录、登录过期或授权撤销。先停止该渠道的任务，按宿主现有登录恢复规则在同一设备、同一渠道和同一工作区完成一次官方恢复，再重新调用 collectContext 获取新额度和身份。不得把登录失败当成额度不足，也不得静默换成未核实的账号。
+收到 `loginRecoveryPrompt` 或 `loginRequired` 时，即使已选中健康账号，也要主动告知用户受影响的设备、渠道和原因。刷新令牌被撤销或失效需要重新登录。仅查询或预览时只提醒。实际委派时按宿主授权规则发起或续接一次官方恢复，需本人验证时立即告知入口。避免重复派发。恢复后在原设备核实账号、工作区和额度，再使用该渠道。
 
 本机身份由服务读取。有 SSH 的已配置设备由采集器读取 account_snapshot。跨设备按匿名标识去重，同一订阅在不同机器或渠道只计一次额度，同一邮箱的不同工作区分别计算。未取得快照的设备列在 missingAccountSnapshots 中。仅预览时标明覆盖范围，account_probe_required 表示缺少快照，禁止启动探测任务。
 

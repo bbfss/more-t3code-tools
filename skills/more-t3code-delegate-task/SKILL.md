@@ -5,7 +5,7 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 使用 $more-t3code-delegate-task 或 /skill:more-t3code-delegate-task。
 
-每次自动选账号前重新调用 collectContext，保留返回的 localQuotaAt。工具先让 T3 刷新额度，再按各账号本轮更新的读数选择。预览后正式派发也要重新采集。远端探测结果只用于本次任务，下一项任务重新查询。quota_refresh_failed 表示 T3 额度刷新失败，请核对本机服务和 CLI，禁止用旧余额派发。
+每次自动选账号前重新调用 collectContext，保留返回的 localQuotaAt。工具先让 T3 刷新额度，再按各账号本轮更新的读数选择。预览后正式派发也要重新采集。远端额度只用于本次任务，下一项任务重新查询。quota_refresh_incomplete 时仅采用本轮已更新的窗口。quota_refresh_failed 表示 T3 额度刷新失败，请核对本机服务和 CLI，禁止用旧余额派发。
 
 直接将入口后的自然语言作为任务，例如 $more-t3code-delegate-task 在 Mac 上检查当前项目的测试失败原因，只读并返回证据。忽略自动附加的技能文本。没有任务先询问要委派什么。写成子任务可独立理解的 task，保留范围、输入位置、限制和验收条件，禁止包含凭证。
 
@@ -17,7 +17,7 @@ description: 同时选择设备与账号并派发任务。可指定设备或渠�
 
 收到 `loginRecoveryPrompt` 或 `loginRequired` 时，即使已选中健康账号，也要主动告知用户受影响的设备、渠道和原因。刷新令牌被撤销或失效需要重新登录。仅查询或预览时只提醒。实际委派时按宿主授权规则发起或续接一次官方恢复，需本人验证时立即告知入口。避免重复派发。恢复后在原设备核实账号、工作区和额度，再使用该渠道。
 
-本机身份由服务读取。有 SSH 的已配置设备由采集器读取 account_snapshot。跨设备按匿名标识去重，同一订阅在不同机器或渠道只计一次额度，同一邮箱的不同工作区分别计算。未取得快照的设备列在 missingAccountSnapshots 中。仅预览时标明覆盖范围，account_probe_required 表示缺少快照，禁止启动探测任务。
+本机身份由服务读取。采集器按当前链接批量查询可用设备的 account_snapshot。全权限 T3 链接自动配对只读客户端，无需 SSH 或账号映射。已有 SSH 配置优先。跨设备按匿名标识去重，同一订阅在不同机器或渠道只计一次额度，同一邮箱的不同工作区分别计算。未取得快照的设备列在 missingAccountSnapshots 中。仅预览时标明覆盖范围，account_probe_required 表示缺少快照，禁止启动探测任务。
 
 用一行报告设备、target.providerInstanceId、account.plan 和推荐理由。account.eligibleCount 为去重后的可用订阅数。若 account.reused 为真，标明本批复用。从 account.windows 提取 300 和 10080 分钟的 remainingPercent 及 resetsAt，标明时区。只有周限额时只报周额度。继承模式标注“沿用当前渠道”。缺失的数据标为未知。禁止展示匿名标识、邮箱、工作区 ID、登录信息或原始快照。
 

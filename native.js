@@ -29,7 +29,7 @@ function listLinks() {
   }
 }
 
-export function discoverDevices(id,config,list=listLinks) {
+export function linkedEnvironments(id,list=listLinks) {
   let links
   try {
     links=id?list():null
@@ -37,13 +37,19 @@ export function discoverDevices(id,config,list=listLinks) {
       new Set(links.map(x=>x.environmentId)).size!==links.length) throw Error()
   }
   catch {links=null}
+  return links
+}
+
+export function discoverDevices(id,config,list=listLinks) {
+  const links=linkedEnvironments(id,list)
   const map=new Map(links?.map(x=>[x.environmentId,x]))
   const ids=new Set([...(id?[id]:[]),...map.keys(),...Object.keys(config)])
   return {...config[id]?.accounts?{accountMode:config[id].accounts.mode}:{},
     source:links?'t3_cli':'configuration',...id?{}:{error:'environment_unbound'},devices:[...ids].map(environmentId=>{
     const x=map.get(environmentId),local=environmentId===id
+    const transport=config[environmentId]?.ssh?.length?'ssh':x?.access==='full-access'?'t3':undefined
     return {environmentId,local,label:config[environmentId]?.label??x?.label,
-      ...config[environmentId]?.ssh?.length&&!local?{accountPeer:true}:{},
+      ...transport&&!local&&linkedStatus(x)==='reachable'?{accountPeer:true,accountTransport:transport}:{},
       projectId:config[environmentId]?.projectId,
       status:local?'reachable':links?linkedStatus(x):'unknown',access:x?.access}
   })}
@@ -76,6 +82,8 @@ export function prepare(config,localId,inventory,{context,task,title,environment
       if(row.projectId!==context.projectId) continue
     } else {
       if(inventory.source!=='t3_cli'||!writable(link.access)) continue
+      if(context.accountSnapshots?.some(s=>s.environmentId===id&&s.source==='linked_t3')&&
+         (link.access!=='full-access'||row.access&&row.access!=='full-access')) continue
       if(!(source&&option.projectId)&&!(context.sourceBound&&row.projectMatch==='repository')) continue
     }
     // Verified quota evidence survives a later failure to sample CPU or memory.

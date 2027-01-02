@@ -1,6 +1,6 @@
 {
   "name": "more-t3code-tools",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -27,6 +27,7 @@
     "monitor.js",
     "native.js",
     "oauth.js",
+    "peer-quota.js",
     "route.js",
     "server.js",
     "smoke.js",

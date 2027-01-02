@@ -213,12 +213,31 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
   const accountSnapshots=[]
   let localQuotaAt
   let localLoginRequired=[]
+  function canRead(row) {
+    const device=devices.get(row.environmentId)
+    return device?.accountPeer&&(device.accountTransport!=='t3'||row.access==='full-access')
+  }
+  // Discover links once for the selected devices. Do not refresh unrelated
+  // machines when a project, permission or model filter excluded them.
+  const targets=auto?candidates.filter(r=>r.compatible&&(r.environmentId===environmentId||canRead(r)))
+    .map(r=>r.environmentId):[]
+  let batch
+  if(targets.length>1&&targets.some(id=>devices.get(id)?.accountTransport==='t3')) {
+    const result=await call('account_snapshot',{environmentIds:targets,driverKind:driver}).catch(()=>null)
+    batch=new Map(result?.devices?.map(d=>[d.environmentId,d]))
+  }
+  async function readSnapshot(id) {
+    if(!batch) return call('account_snapshot',{...id===environmentId?{}:{environmentId:id},driverKind:driver})
+    const data=batch.get(id)
+    if(!data||data.error) throw Error(data?.error??'account_snapshot_unavailable')
+    return data
+  }
   if(auto) await Promise.all(candidates.map(async row=>{
     const id=row.environmentId
     if(!row.compatible) return
     if(id===environmentId) {
       try {
-        const local=await call('account_snapshot',{driverKind:driver})
+        const local=await readSnapshot(id)
         if(local.environmentId!==id||!Number.isFinite(Date.parse(local.checkedAt))) throw Error()
         localQuotaAt=local.checkedAt
         localLoginRequired=local.loginRequired??[]
@@ -230,17 +249,20 @@ async function collectFromHost(call,inventory,overrides={},filter={}) {
     }
     const saved=filter.accountSnapshots?.filter(s=>s.environmentId===id)??[]
     if(saved.length>1) throw Error('account_snapshot_invalid')
-    if(devices.get(id)?.accountPeer) {
+    if(canRead(row)) {
       try {
-        const snapshot=await call('account_snapshot',{environmentId:id,driverKind:driver})
+        const snapshot=await readSnapshot(id)
         if(snapshot.environmentId!==id) throw Error()
         accountSnapshots.push(snapshot)
         return
-      } catch {
-        if(!saved.length) row.reason='account_snapshot_unavailable'
+      } catch(error) {
+        row.reason=/^(peer_[a-z_]+|link_discovery_failed|quota_refresh_failed|target_mismatch)$/.test(error.message)
+          ?error.message:'account_snapshot_unavailable'
+        return
       }
     }
-    if(saved.length) accountSnapshots.push(saved[0])
+    if(saved.length&&saved[0].source==='local_t3_cache'&&devices.get(id)?.accountTransport!=='t3')
+      accountSnapshots.push(saved[0])
   }))
   if(candidates.some(r=>r.reason==='quota_refresh_failed')&&!candidates.some(r=>r.compatible))
     throw Error('quota_refresh_failed')

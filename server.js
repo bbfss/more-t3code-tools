@@ -1,5 +1,6 @@
-import {localAccountSnapshot,readQuotas,refreshQuotas} from './accounts.js'
-import {writable} from './skills/more-t3code-dashboard/context.js'
+import {localAccountSnapshot,remoteAccountSnapshot,readQuotas,refreshQuotas} from './accounts.js'
+import {forgetUnlinkedPeers,peerProviders} from './peer-quota.js'
+import {linkedStatus,writable} from './skills/more-t3code-dashboard/context.js'
 import {login} from './oauth.js'
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -10,7 +11,7 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {snapshot,tokens} from './monitor.js'
 import {family,localCleaner,nativeFamily} from './family.js'
-import {discoverDevices,prepare,mergeLoad,loadIds,prepareProcessProbe} from './native.js'
+import {discoverDevices,linkedEnvironments,prepare,mergeLoad,loadIds,prepareProcessProbe} from './native.js'
 import {route,select,withHost,hostStatus} from './route.js'
 import pkg from './package.json' with {type:'json'}
 
@@ -66,8 +67,8 @@ const fingerprint=z.string().regex(/^[a-f0-9]{24}$/)
 const loginRecoveryPrompt='已检测到需要重新登录的渠道。刷新令牌被撤销或失效时，刷新额度无法恢复登录。即使已选中其他账号，也要主动告知用户 loginRequired 中的设备、渠道和原因。暂停使用失效渠道，按宿主授权规则发起或续接一次官方登录恢复，避免重复派发。仅查询或预览时只提醒。需本人验证时立即说明操作入口。恢复后在原设备核对账号、工作区和额度。'
 const accountSnapshot=z.strictObject({
   loginRecoveryPrompt:z.string().optional(),
-  warning:z.literal('quota_refresh_failed').optional(),
-  environmentId:idSchema,source:z.literal('local_t3_cache'),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
+  warning:z.enum(['quota_refresh_failed','quota_refresh_incomplete']).optional(),
+  environmentId:idSchema,source:z.enum(['local_t3_cache','linked_t3']),checkedAt:idSchema,unidentifiedCount:z.number().int().nonnegative(),
   loginRequired:z.array(z.strictObject({driver:idSchema,providerInstanceId:idSchema,reason:z.enum([
     'authorization_revoked','login_expired','login_required'
   ])})).optional(),
@@ -113,7 +114,8 @@ async function delegationQuotas(id,ctx) {
   if(!ctx.account) return
   const driver=ctx.account.driverKind??'codex'
   const policy=config[id]?.accounts
-  if(driver==='codex'&&policy?.magpiePath) return readQuotas(policy)
+  if(driver==='codex'&&policy?.magpiePath&&ctx.rows.some(row=>row.compatible&&
+     (row.environmentId===id||!ctx.accountSnapshots&&config[row.environmentId]?.instanceMap))) return readQuotas(policy)
   // The collector refreshes before sampling machine load. Consume that local read once.
   // A direct MCP request or a reused context must get its own refresh.
   const prior=preparedQuota
@@ -173,6 +175,51 @@ function peer(q) {
     p.stdin.end(JSON.stringify(q))
   })
 }
+async function linkedSnapshot(link,driverKind) {
+  if(!link) throw Error('peer_not_linked')
+  const {environmentId}=link
+  const status=linkedStatus(link)
+  if(status!=='reachable') throw Error(status==='expired'?'peer_expired':'peer_unreachable')
+  if(!writable(link.access)) throw Error('peer_access_denied')
+  const result=config?.[environmentId]?.ssh?.length
+    ?await peer({environmentId,driverKind,action:'account_snapshot'})
+    :remoteAccountSnapshot(await peerProviders(link),driverKind)
+  if(result?.environmentId!==environmentId) throw Error('target_mismatch')
+  const parsed=accountSnapshot.safeParse(result)
+  if(!parsed.success) throw Error('peer_unverified')
+  return parsed.data
+}
+
+function errorCode(e) {
+  return /^[a-z][a-z_]{2,70}$/.test(e?.message)?e.message:'operation_failed'
+}
+
+async function queryAccounts({environmentId,environmentIds,driverKind,all}) {
+  if(environmentIds&&(all||environmentId||new Set(environmentIds).size!==environmentIds.length))
+    throw Error('invalid_environment_selection')
+  const id=await identity(true)
+  if(environmentId===id||!environmentId&&!all&&!environmentIds) return refreshedSnapshot(id,driverKind)
+  if(!id) throw Error('environment_unbound')
+  const links=linkedEnvironments(id)
+  forgetUnlinkedPeers(links??[])
+  if(environmentId) {
+    if(!links) throw Error('link_discovery_failed')
+    return linkedSnapshot(links.find(l=>l.environmentId===environmentId),driverKind)
+  }
+  const byId=new Map(links?.map(link=>[link.environmentId,link]))
+  const targets=environmentIds??[id,...byId.keys()]
+  const devices=await Promise.all(targets.map(async environmentId=>{
+    try {
+      if(environmentId===id) return await refreshedSnapshot(id,driverKind)
+      if(!links) throw Error('link_discovery_failed')
+      return await linkedSnapshot(byId.get(environmentId),driverKind)
+    } catch(e) {return {environmentId,error:errorCode(e)}}
+  }))
+  const loginRequired=devices.flatMap(d=>(d.loginRequired??[]).map(issue=>({environmentId:d.environmentId,...issue})))
+  return {environmentId:id,devices,partial:!links||devices.some(d=>d.error||d.warning),
+    ...!links?{warning:'link_discovery_failed'}:{},...loginRequired.length?{loginRequired}:{}}
+}
+
 if(process.argv[2]==='--peer') {
   try {
     const data=await worker(JSON.parse(readFileSync(0,'utf8')))
@@ -192,7 +239,7 @@ if(process.argv[2]==='--peer') {
           :result
         return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]}
       } catch(e) {
-        const code=/^[a-z][a-z_]{2,70}$/.test(e.message)?e.message:'operation_failed'
+        const code=errorCode(e)
         return {isError:true,content:[{type:'text',text:JSON.stringify({error:code})}]}
       }
     })
@@ -212,17 +259,9 @@ if(process.argv[2]==='--peer') {
     return {status:'starting_or_pending',next:'oauth_status'}
   },false)
   tool('token_usage','Local TokenMonitor archive totals and latest quota samples. pp is percentage points. No account names.',{},()=>tokens())
-  tool('account_snapshot','Refresh T3 subscription limits and read pseudonymous accounts locally or through a configured SSH peer.',
-    {environmentId:idSchema.optional(),driverKind:idSchema.optional()},async ({environmentId,driverKind})=>{
-      const id=await identity(true)
-      if(!environmentId||environmentId===id) return refreshedSnapshot(id,driverKind)
-      const inventory=discoverDevices(id,config??{})
-      const device=inventory.devices.find(d=>d.environmentId===environmentId)
-      if(!device?.accountPeer||device.status!=='reachable'||!writable(device.access)) throw Error('peer_not_configured')
-      const result=accountSnapshot.parse(await peer({environmentId,driverKind,action:'account_snapshot'}))
-      if(result.environmentId!==environmentId) throw Error('target_mismatch')
-      return result
-    })
+  tool('account_snapshot','Refresh pseudonymous quota windows. Local by default. Use all for current T3 links, environmentId for one device or environmentIds for a subset. Full-access links automatically authorize a read-only T3 client. Explicit SSH peers are preserved.',
+    {environmentId:idSchema.optional(),environmentIds:z.array(idSchema).min(1).max(1000).optional(),
+      driverKind:idSchema.optional(),all:z.boolean().default(false)},queryAccounts,false)
 
   tool('devices','Check live T3 CLI link status and project mapping. No browser login.',{},
     async()=>discoverDevices(await identity(true),config))

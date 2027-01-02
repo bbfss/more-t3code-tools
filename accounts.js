@@ -12,17 +12,20 @@ const unavailable='quota_unavailable_refresh_and_recollect'
 
 const t3Home=()=>process.env.T3CODE_HOME||join(homedir(),'.t3')
 
+export function localT3() {
+  const baseDir=t3Home()
+  const {origin}=JSON.parse(readFileSync(join(baseDir,'userdata','server-runtime.json'),'utf8'))
+  return {cli:resolveT3Cli(process.env.T3CODE_CLI_PATH||'t3'),baseDir,url:origin}
+}
+
 // Share only a refresh that is still running. Sequential requests always query T3 again.
 let refreshing
 export async function refreshQuotas(policy,driverKind) {
   if(policy?.magpiePath&&(driverKind==='codex'||!driverKind&&
     ![...instances().records.values()].some(c=>c.driver!=='codex'&&ready(c)))) return
   if(!refreshing) {
-    const baseDir=t3Home()
     try {
-      const {origin}=JSON.parse(readFileSync(join(baseDir,'userdata','server-runtime.json'),'utf8'))
-      const cli=resolveT3Cli(process.env.T3CODE_CLI_PATH||'t3')
-      refreshing=refreshT3Limits({cli,baseDir,url:origin}).finally(()=>{refreshing=undefined})
+      refreshing=refreshT3Limits(localT3()).finally(()=>{refreshing=undefined})
     } catch {throw Error('quota_refresh_failed')}
   }
   return refreshing
@@ -41,11 +44,14 @@ export async function readQuotas(policy) {
   throw Error(unavailable)
 }
 
-function instances() {
+function instances(optional=false) {
   const dir=join(t3Home(),'caches')
   const records=new Map(),workspaces=new Map()
   let files
-  try {files=readdirSync(dir,{withFileTypes:true})} catch {throw Error('account_cache_unavailable_refresh_and_recollect')}
+  try {files=readdirSync(dir,{withFileTypes:true})} catch {
+    if(optional) return {records,workspaces}
+    throw Error('account_cache_unavailable_refresh_and_recollect')
+  }
   for(const file of files) {
     const id=file.name.slice(0,-5)
     if(!file.isFile()||!file.name.endsWith('.json')||id.toLowerCase()==='auth') continue
@@ -180,7 +186,7 @@ function fingerprint(c) {
 }
 
 function ready(c) {
-  return c?.enabled===true&&c.installed===true&&c.status==='ready'&&c.auth?.status==='authenticated'
+  return c?.enabled===true&&c.installed===true&&c.status==='ready'&&c.auth?.status==='authenticated'&&!loginReason(c)
 }
 
 // T3 can leave a provider record installed while its refresh token has been
@@ -207,7 +213,7 @@ function loginRequired(records,driverKind) {
 }
 
 function safeProviderId(id) {
-  return typeof id==='string'&&id.length<=160&&!/[\x00-\x1f@/\\]/.test(id)
+  return typeof id==='string'&&id.trim().length>0&&id.length<=160&&!/[\x00-\x1f@/\\]/.test(id)
 }
 
 function latest(previous,next) {
@@ -229,9 +235,11 @@ function groupedRecords(records,workspaces,accounts,now,refreshStartedAt) {
     const group=groups.get(key)
     group.ids.push(id)
     // T3 can successfully refresh other providers while leaving this one's old limits in place.
-    if(snapshot?.source!=='t3'||!refreshStartedAt||Date.parse(snapshot.checkedAt)>=refreshStartedAt)
+    const fresh=!refreshStartedAt||Date.parse(c.usageLimits?.checkedAt)>=refreshStartedAt
+    if(fresh||snapshot?.source==='magpie'||c.zeroSpendCap)
       group.sample=latest(group.sample,snapshot)
     group.plan=group.sample?.plan??group.plan
+    if(!fresh) continue
     // Keep T3 spend limits even if another alias or a Magpie reading supplies the quota.
     for(const w of c.usageLimits?.windows??[]) {
       if(!(w?.usedPercent===100||w?.zeroSpendCap)||!(Date.parse(w.resetsAt)>now)) continue
@@ -250,15 +258,42 @@ function groupedRecords(records,workspaces,accounts,now,refreshStartedAt) {
 export async function localAccountSnapshot(policy={},environmentId,driverKind,refreshStartedAt) {
   const {records,workspaces}=instances()
   if(driverKind) for(const [id,c] of records) if(c.driver!==driverKind) records.delete(id)
-  const loginIssues=loginRequired(records,driverKind)
   const quotas=[...records.values()].some(c=>c.driver==='codex'&&ready(c))?await readQuotas(policy):undefined
+  return snapshot(records,workspaces,quotas,environmentId,refreshStartedAt,'local_t3_cache')
+}
+
+export function remoteAccountSnapshot({providers,environmentId,startedAt,clockOffset=0,warning},driverKind) {
+  const records=new Map()
+  for(const c of providers) {
+    const id=c?.instanceId
+    if(typeof c?.driver!=='string'||!safeProviderId(id)||id===c.auth?.workspaceId) continue
+    if(driverKind&&c.driver!==driverKind) continue
+    if(records.has(id)) throw Error('peer_unverified')
+    records.set(id,c)
+  }
+  const result=snapshot(records,new Map(),undefined,environmentId,startedAt,'linked_t3')
+  // T3 stamps checks on the peer. Use that clock for freshness, then express
+  // checkedAt on the caller's clock. Provider reset times are absolute.
+  const now=Date.parse(result.checkedAt)
+  for(const a of result.accounts) {
+    if(a.checkedAt) a.checkedAt=new Date(Math.min(now,Date.parse(a.checkedAt)+clockOffset)).toISOString()
+  }
+  if(warning) {
+    if(!result.accounts.some(a=>a.checkedAt&&a.windows.length)) throw Error('quota_refresh_failed')
+    result.warning=warning
+  }
+  return result
+}
+
+function snapshot(records,workspaces,quotas,environmentId,refreshStartedAt,source) {
+  const loginIssues=loginRequired(records)
   const now=Date.now()
   const groups=groupedRecords(records,workspaces,quotas,now,refreshStartedAt)
   const accounts=[]
   const unidentifiedCount=[...records.values()].filter(c=>ready(c)&&!fingerprint(c)).length
   for(const {fingerprint,driver,plan,ids,sample} of groups.values()) {
     const {checkedAt,windows,source,credits,full,blockedWindows}=sample??{}
-    const aliases=ids.filter(id=>!id.includes('@')&&id!==records.get(id).auth.workspaceId)
+    const aliases=ids.filter(id=>safeProviderId(id)&&id!==records.get(id).auth.workspaceId)
     if(!aliases.length) continue
     accounts.push({fingerprint,driver,providerInstanceId:aliases[0],providerInstanceIds:aliases,plan,
       source,checkedAt:checkedAt??null,full:!!full,blockedWindows,
@@ -266,7 +301,7 @@ export async function localAccountSnapshot(policy={},environmentId,driverKind,re
         id,kind,windowDurationMins,usedPercent,resetsAt,zeroSpendCap,modelIds})),
       ...(credits?.availableCount>0?{credits:{availableCount:credits.availableCount,nextExpiresAt:credits.nextExpiresAt}}:{})})
   }
-  return {environmentId,source:'local_t3_cache',checkedAt:new Date(now).toISOString(),unidentifiedCount,accounts,
+  return {environmentId,source,checkedAt:new Date(now).toISOString(),unidentifiedCount,accounts,
     ...(loginIssues.length?{loginRequired:loginIssues}: {})}
 }
 
@@ -277,8 +312,10 @@ export function accountCandidates(rows,config,localId,context,used,now,accounts)
   if(!request||model!==undefined&&request.model!==model||driverKind&&driverKind!==driver||
      options!==undefined&&!isDeepStrictEqual(options,request.options)) throw Error('account_context_mismatch')
   const policy=config[localId]?.accounts??{}
-  if(driver==='codex'&&policy.magpiePath&&!accounts) throw Error(unavailable)
-  const {records,workspaces}=instances()
+  const remoteOnly=rows.every(row=>row.environmentId!==localId&&
+    context.accountSnapshots?.some(s=>s.environmentId===row.environmentId))
+  if(!remoteOnly&&driver==='codex'&&policy.magpiePath&&!accounts) throw Error(unavailable)
+  const {records,workspaces}=instances(remoteOnly)
   const local=groupedRecords(records,workspaces,accounts,now,context.refreshStartedAt)
   const taken=new Set()
   for(const id of used) {

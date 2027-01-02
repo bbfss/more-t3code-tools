@@ -130,7 +130,7 @@ export function dispatchT3CommandsOverWs(
   return requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs });
 }
 
-function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs = 0 }) {
+function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs = 0, onResult }) {
   return new Promise((resolvePromise, rejectPromise) => {
     const targetUrl = new URL("/ws", url);
     const isSecure = targetUrl.protocol === "https:" || targetUrl.protocol === "wss:";
@@ -146,9 +146,11 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
     let activeSocket = null;
     let req = null;
 
-    const timer = setTimeout(() => {
-      fail(new Error("T3 command timed out; inspect target state before retrying"));
-    }, timeoutMs);
+    function timedOut() {
+      fail(Object.assign(new Error("T3 command timed out; inspect target state before retrying"),
+        { code: "ETIMEDOUT" }));
+    }
+    let timer = setTimeout(timedOut, timeoutMs);
 
     function cleanup() {
       clearTimeout(timer);
@@ -194,7 +196,8 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
     req.on("error", fail);
     req.on("response", (res) => {
       res.resume();
-      fail(new Error(`T3 WebSocket upgrade rejected with HTTP ${res.statusCode}`));
+      fail(Object.assign(new Error(`T3 WebSocket upgrade rejected with HTTP ${res.statusCode}`),
+        { statusCode: res.statusCode }));
     });
 
     req.on("upgrade", (res, socket, head) => {
@@ -237,17 +240,31 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
             return;
           }
           for (const msg of [parsed].flat()) {
-            if (msg._tag !== "Exit" || msg.requestId !== String(index)) {
-              continue;
+            if (msg.requestId !== String(index)) continue;
+            if (msg._tag === "Chunk" && requests[index]?.tag === "subscribeServerConfig") {
+              const event = msg.values?.[0];
+              if (event?.type !== "snapshot" && event?.type !== "compactSnapshot") {
+                fail(new Error("Unexpected initial T3 config event"));
+                return;
+              }
+              // This is our last request. Close the stream after the initial snapshot.
+              succeed([...results, event.config]);
+              return;
             }
+            if (msg._tag !== "Exit") continue;
             if (msg.exit?._tag !== "Success") {
               fail(new Error(JSON.stringify(msg.exit)));
               return;
             }
             results.push(msg.exit.value);
+            onResult?.(requests[index].tag, msg.exit.value);
             const prevType = requests[index].payload.type;
             index += 1;
             if (index < requests.length) {
+              if (requests[index].tag === "subscribeServerConfig") {
+                clearTimeout(timer);
+                timer = setTimeout(timedOut, 10000);
+              }
               const nextType = requests[index].payload.type;
               if (
                 stopToDeleteSettleMs > 0 &&
@@ -284,8 +301,10 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
   });
 }
 
-// Same read-only request as the T3 usage page. No command dispatch or model discovery.
-export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000 }) {
+const refreshLimits = { tag: "server.refreshProviders", payload: { limitsOnly: true, fresh: true } };
+
+// Local CLI tokens never leave loopback. Only a client pairing needs access:write.
+async function localRequest({ cli, baseDir, url, timeoutMs }, request, pairing = false) {
   let sessionId;
   const run = args => execT3Cli(cli, args, { timeout: 6000 });
   try {
@@ -295,26 +314,70 @@ export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000 }) 
         origin.username || origin.password) throw new Error();
     const session = JSON.parse(run([
       "auth", "session", "issue", "--base-dir", baseDir,
-      "--scope", "orchestration:read", "--ttl", "1m", "--json",
+      "--scope", "orchestration:read",
+      ...(pairing ? ["--scope", "access:write", "--label", "More T3 quota"] : []),
+      "--ttl", "1m", "--json",
     ]));
     sessionId = session.sessionId;
     if (!sessionId || !session.token) throw new Error();
     const startedAt = Date.now();
-    await requestOverWs({
-      url: origin.origin, token: session.token, timeoutMs,
-      requests: [{ tag: "server.refreshProviders", payload: { limitsOnly: true, fresh: true } }],
+    const [result] = await requestOverWs({
+      url: origin.origin, token: session.token, timeoutMs, requests: [request],
     });
-    return startedAt;
+    return { startedAt, result };
   } catch {
-    throw new Error("quota_refresh_failed");
+    throw new Error(pairing ? "peer_pairing_failed" : "quota_refresh_failed");
   } finally {
     if (sessionId) {
       try {
         run(["auth", "session", "revoke", sessionId, "--base-dir", baseDir]);
       } catch {
-        // The read-only session expires after one minute even if the CLI is unavailable.
+        // The local session expires after one minute even if the CLI is unavailable.
       }
     }
+  }
+}
+
+export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000 }) {
+  return (await localRequest({ cli, baseDir, url, timeoutMs }, refreshLimits)).startedAt;
+}
+
+export async function pairQuotaClient({ cli, baseDir, url, environmentId, timeoutMs = 15000 }) {
+  const request = { tag: "peerLinks.pairClient", payload: { environmentId } };
+  return (await localRequest({ cli, baseDir, url, timeoutMs }, request, true)).result;
+}
+
+// Limits-only refresh acknowledges completion. Request the compact initial
+// snapshot so workspace catalogs and repeated model descriptors stay on the peer.
+export async function readPeerLimits({ url, token, timeoutMs = 25000 }) {
+  let startedAt = Date.now(), clockOffset = 0, refreshing = false;
+  const getConfig = { tag: "subscribeServerConfig", payload: {
+    omitKeybindings: true, workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true,
+    modelCapabilityProfiles: true, discoveryDeltas: true,
+  } };
+  let config, warning;
+  try {
+    try {
+      [, , config] = await requestOverWs({ url, token, timeoutMs,
+        requests: [{ tag: "server.probe", payload: {} }, refreshLimits, getConfig],
+        onResult(tag, value) {
+          refreshing = tag === "server.probe";
+          if (refreshing && Number.isFinite(Date.parse(value?.serverTime))) {
+            startedAt = Date.parse(value.serverTime);
+            clockOffset = Date.now() - startedAt;
+          }
+        },
+      });
+    } catch (error) {
+      // T3 waits for every driver. An unrelated slow driver need not hide the
+      // providers that have already updated since this peer's own time probe.
+      if (error.code !== "ETIMEDOUT" || !refreshing) throw error;
+      [config] = await requestOverWs({ url, token, timeoutMs: 10000, requests: [getConfig] });
+      warning = "quota_refresh_incomplete";
+    }
+    return { startedAt, clockOffset, environmentId: config?.environment?.environmentId, providers: config?.providers, warning };
+  } catch (error) {
+    throw new Error([401, 403].includes(error.statusCode) ? "peer_access_denied" : "quota_refresh_failed");
   }
 }
 

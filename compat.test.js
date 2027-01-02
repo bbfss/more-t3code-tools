@@ -7,7 +7,8 @@ import {execFile,execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {createServer} from 'node:http'
 import {createHash} from 'node:crypto'
-import {createFrameReader,refreshT3Limits} from './cleanup/ws-rpc.js'
+import {createFrameReader,refreshT3Limits,readPeerLimits} from './cleanup/ws-rpc.js'
+import {remoteAccountSnapshot} from './accounts.js'
 import {runInNewContext} from 'node:vm'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -451,6 +452,27 @@ test('zero weight, lost permissions and a missing explicit config file cannot si
   assert(!existsSync(file))
 })
 
+function mockRpc(server,authorization,handle) {
+  server.on('upgrade',(req,socket)=>{
+    const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    assert.equal(req.headers.authorization,authorization)
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n')
+    socket.on('data',createFrameReader({
+      onClose:()=>socket.end(),onPing:()=>{},onError:assert.fail,
+      onTextMessage(raw) {
+        const {id,tag,payload}=JSON.parse(raw)
+        const exit=handle(tag,payload)
+        if(!exit) return
+        const frame=Buffer.from(JSON.stringify(tag==='subscribeServerConfig'?
+          {_tag:'Chunk',requestId:id,values:[{type:'compactSnapshot',config:exit.value}]}:
+          {_tag:'Exit',requestId:id,exit}))
+        const header=frame.length<126?[129,frame.length]:[129,126,frame.length>>8,frame.length&255]
+        socket.write(Buffer.concat([Buffer.from(header),frame]))
+      }
+    }))
+  })
+}
+
 // Exercise the actual CLI -> loopback RPC -> cache read path without a user's T3 installation.
 async function quotaServer(t,dir,links=[]) {
   const cli=join(dir,process.platform==='win32'?'mock t3.cmd':'mock t3')
@@ -458,39 +480,30 @@ async function quotaServer(t,dir,links=[]) {
   writeFileSync(cli,process.platform==='win32'?'@echo off\r\n@"'+process.execPath+'" "%~dp0cli.cjs" %*\r\n':
     '#!/bin/sh\nexec "'+process.execPath+'" "$T3CODE_HOME/cli.cjs" "$@"\n')
   chmodSync(cli,0o700)
+  writeFileSync(join(dir,'links.json'),JSON.stringify(links))
   writeFileSync(script,`
     const args=process.argv.slice(2)
     const fs=require('node:fs')
-    if(args[0]==='environment') console.log(JSON.stringify(${JSON.stringify(links)}))
+    if(args[0]==='environment') console.log(fs.readFileSync(require('node:path').join(__dirname,'links.json'),'utf8'))
     else {
       fs.appendFileSync(require('node:path').join(__dirname,'actions'),JSON.stringify(args)+'\\n')
       if(args[2]==='issue') console.log(JSON.stringify({sessionId:'test-session',token:'test-only'}))
     }`)
   const state={cli,requests:0,skip:[],actions:()=>readFileSync(join(dir,'actions'),'utf8').trim().split('\n').map(s=>JSON.parse(s))}
   const server=createServer()
-  server.on('upgrade',(req,socket)=>{
-    const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
-    assert.equal(req.headers.authorization,'Bearer test-only')
-    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n')
-    socket.on('data',createFrameReader({
-      onClose:()=>socket.end(),onPing:()=>{},onError:assert.fail,
-      onTextMessage(raw) {
-        const {id,tag,payload}=JSON.parse(raw)
-        assert.equal(tag,'server.refreshProviders')
-        assert.deepEqual(payload,{limitsOnly:true,fresh:true})
-        state.requests++
-        if(state.stall) return
-        if(!state.fail) for(const name of readdirSync(join(dir,'caches'))) {
-          if(state.skip.includes(name)) continue
-          const path=join(dir,'caches',name),c=JSON.parse(readFileSync(path))
-          c.usageLimits.checkedAt=new Date().toISOString()
-          writeFileSync(path,JSON.stringify(c))
-        }
-        const exit=state.fail?{_tag:'Failure',cause:'private-message'}:{_tag:'Success',value:{providers:[]}}
-        const frame=Buffer.from(JSON.stringify({_tag:'Exit',requestId:id,exit}))
-        socket.write(Buffer.concat([Buffer.from([129,frame.length]),frame]))
-      }
-    }))
+  mockRpc(server,'Bearer test-only',(tag,payload)=>{
+    if(tag==='peerLinks.pairClient') return {_tag:'Success',value:state.pair(payload)}
+    assert.equal(tag,'server.refreshProviders')
+    assert.deepEqual(payload,{limitsOnly:true,fresh:true})
+    state.requests++
+    if(state.stall) return
+    if(!state.fail) for(const name of readdirSync(join(dir,'caches'))) {
+      if(state.skip.includes(name)) continue
+      const path=join(dir,'caches',name),c=JSON.parse(readFileSync(path))
+      c.usageLimits.checkedAt=new Date().toISOString()
+      writeFileSync(path,JSON.stringify(c))
+    }
+    return state.fail?{_tag:'Failure',cause:'private-message'}:{_tag:'Success',value:{providers:[]}}
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>server.close())
@@ -1036,6 +1049,236 @@ test('stale, conflicting, exhausted and missing peer identity cannot dispatch',a
   assert.deepEqual(choose(await collect()).missingAccountSnapshots,['mini'])
 })
 
+async function linkedFixture(t) {
+  const f=combinedFixture(t)
+  const {dir,date,state}=f
+  mkdirSync(join(dir,'userdata'))
+  writeFileSync(join(dir,'userdata','environment-id'),'desk')
+  const local=await quotaServer(t,dir)
+  const call=await stdio(t,dir,{T3CODE_CLI_PATH:local.cli})
+  const provider=JSON.parse(readFileSync(join(dir,'caches','a.json')))
+  const remote={id:'mini',exchanges:0,pairings:0,requests:[],providers:[
+    {...provider,instanceId:'east'},{...provider,instanceId:'alias'},
+    {...provider,instanceId:'west',message:'refresh token revoked: private-details'}
+  ]}
+  const server=createServer(async(req,res)=>{
+    if(req.url==='/.well-known/t3/environment') {
+      assert.equal(req.headers.authorization,undefined)
+      if(remote.redirect) return res.writeHead(302,{location:'/wrong'}).end()
+      return res.end(JSON.stringify({environmentId:remote.id}))
+    }
+    assert.equal(req.url,'/oauth/token')
+    assert.equal(req.method,'POST')
+    let raw=''
+    for await(const chunk of req) raw+=chunk
+    const form=new URLSearchParams(raw)
+    assert.equal(form.get('scope'),'orchestration:read')
+    assert.equal(form.get('subject_token'),'private-bootstrap')
+    assert.equal(form.get('grant_type'),'urn:ietf:params:oauth:grant-type:token-exchange')
+    remote.exchanges++
+    res.end(JSON.stringify({token_type:'Bearer',access_token:'private-client',expires_in:600,
+      scope:remote.scope??'orchestration:read'}))
+  })
+  mockRpc(server,'Bearer private-client',(tag,payload)=>{
+    remote.requests.push(tag)
+    if(tag==='server.probe') return {_tag:'Success',value:{serverTime:date(remote.skew??0)}}
+    if(tag==='server.refreshProviders') {
+      assert.deepEqual(payload,{limitsOnly:true,fresh:true})
+      if(remote.fail) return {_tag:'Failure',cause:'private-reason'}
+      if(!remote.stale) provider.usageLimits.checkedAt=date(remote.skew??0)
+      if(remote.slow) return
+      return {_tag:'Success',value:{providers:[]}}
+    }
+    assert.equal(tag,'subscribeServerConfig')
+    assert(payload.workspaceSnapshotsOnDemand&&payload.providerCatalogsOnDemand&&payload.modelCapabilityProfiles)
+    return {_tag:'Success',value:{environment:{environmentId:remote.configId??remote.id},
+      providers:remote.providers,settings:{sensitive:'private-config'}}}
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const url='http://127.0.0.1:'+server.address().port
+  const link={environmentId:'mini',access:'full-access',linkedAt:date(-60000),status:'reachable',urls:[url]}
+  const setLinks=(...links)=>{
+    state.links=links
+    writeFileSync(join(dir,'links.json'),JSON.stringify(links))
+  }
+  local.pair=payload=>{
+    assert.deepEqual(payload,{environmentId:'mini'})
+    remote.pairings++
+    const target={environmentId:'mini',urls:[remote.url??url]}
+    return remote.reason?{...target,type:'unsupported',reason:remote.reason}:
+      {...target,type:'credential',credential:'private-bootstrap',expiresAt:date(30000)}
+  }
+  const tools=new Proxy(f.tools,{get:(target,name)=>['devices','account_snapshot'].includes(name.split('__').at(-1))
+    ?async args=>({structuredContent:await call(name.split('__').at(-1),args)}):target[name]})
+  const query=()=>call('account_snapshot',{environmentId:'mini'})
+  return {...f,call,link,local,remote,query,setLinks,tools}
+}
+
+test('running MCP discovers a new T3 link and routes on the peer without SSH, a map or a model call',async t=>{
+  const {call,link,setLinks,tools,local,remote,query}=await linkedFixture(t)
+  assert.equal((await call('devices')).devices.length,1)
+  assert.deepEqual(await query(),{error:'peer_not_linked'})
+  setLinks(link)
+  const inventory=await call('devices')
+  assert.equal(inventory.devices[1].accountTransport,'t3')
+  assert(!JSON.stringify(inventory).includes('127.0.0.1'))
+  const context=await collectContext(tools,{},{delegate:true})
+  const [sample]=context.accountSnapshots
+  assert.equal(sample.source,'linked_t3')
+  assert.equal(sample.accounts.length,1)
+  assert.deepEqual(sample.accounts[0].providerInstanceIds,['east','alias'])
+  assert.deepEqual(sample.loginRequired,[{providerInstanceId:'west',driver:'codex',reason:'authorization_revoked'}])
+  assert(!/private|workspace|@|127\.0\.0\.1/.test(JSON.stringify(sample)))
+  const preview=await call('auto_delegate',{task:'preview',context})
+  assert.equal(preview.status,'preview')
+  assert.equal(preview.environmentId,'mini')
+  assert.equal(preview.target.providerInstanceId,'east')
+  assert.equal(preview.account.eligibleCount,2)
+  assert.equal(preview.missingAccountSnapshots,undefined)
+  const next=await call('auto_delegate',{...task,context,expectedTarget:preview.target})
+  assert.equal(next.status,'native_dispatch_required')
+  assert(!/private|fingerprint|windows|accountSnapshots/.test(JSON.stringify(next.next)))
+  assert.deepEqual(remote.requests,['server.probe','server.refreshProviders','subscribeServerConfig'])
+  assert(local.actions().some(args=>args.includes('access:write')&&args.includes('1m')))
+  assert.equal(local.actions().filter(args=>args[2]==='revoke').length,local.requests+remote.pairings)
+  remote.providers[0].usageLimits.windows[0].usedPercent=71
+  assert.equal((await query()).accounts[0].windows[0].usedPercent,71)
+  assert.equal(remote.exchanges,1)
+  assert.equal(remote.pairings,2)
+  assert.equal(remote.requests.length,6)
+  const [a,b]=await Promise.all([query(),call('account_snapshot',{environmentId:'mini',driverKind:'other'})])
+  assert.equal(a.accounts.length,1)
+  assert.deepEqual(b.accounts,[])
+  assert.equal(remote.requests.length,9)
+  setLinks()
+  assert.deepEqual(await query(),{error:'peer_not_linked'})
+  setLinks(link)
+  assert.equal((await query()).accounts.length,1)
+  assert.equal(remote.exchanges,2)
+  assert.equal(remote.pairings,4)
+})
+
+test('revoking the link on the target stops a cached client even if the descriptor still answers',async t=>{
+  const {link,remote,query,setLinks,tools,call}=await linkedFixture(t)
+  setLinks(link)
+  const saved=await query()
+  assert.equal(saved.source,'linked_t3')
+  remote.reason='refused'
+  assert.deepEqual(await query(),{error:'peer_access_denied'})
+  const context=await collectContext(tools,{},{delegate:true,accountSnapshots:[saved]})
+  assert.deepEqual(context.accountSnapshots,[])
+  assert.equal(context.rows[1].reason,'peer_access_denied')
+  assert.equal((await call('auto_delegate',{...task,context})).status,'account_probe_required')
+  assert.equal(remote.exchanges,1)
+  assert.equal(remote.requests.length,3)
+})
+
+test('T3 clock skew and a stale exhausted alias do not mask the current allowance',async t=>{
+  const {link,setLinks,remote,tools,call,date,window}=await linkedFixture(t)
+  setLinks(link)
+  remote.providers[1].usageLimits={checkedAt:date(-60000),windows:[window(300,100),window(10080,100)]}
+  for(const skew of [10000,-10000]) {
+    remote.skew=skew
+    const ctx=await collectContext(tools,{},{delegate:true,environmentId:'mini'})
+    const a=ctx.accountSnapshots[0].accounts[0]
+    assert(!a.full)
+    assert(Date.parse(a.checkedAt)<=Date.now()&&Date.parse(a.checkedAt)>Date.now()-8000)
+    assert.equal(a.windows[0].resetsAt,remote.providers[0].usageLimits.windows[0].resetsAt)
+    const preview=await call('auto_delegate',{task:'preview',context:ctx})
+    assert.equal(preview.target.providerInstanceId,'east')
+    assert.equal(preview.account.windows[0].remainingPercent,6)
+  }
+})
+
+test('all keeps usable devices and distinguishes offline, expired, reduced access and discovery failure',async t=>{
+  const {link,call,query,setLinks,remote,date,dir}=await linkedFixture(t)
+  setLinks(link,{...link,environmentId:'down',status:'unreachable'},
+    {...link,environmentId:'old',expiresAt:date(-1000)},{...link,environmentId:'low',access:'auto'})
+  const all=await call('account_snapshot',{all:true})
+  assert.equal(all.partial,true)
+  assert.deepEqual(all.devices.map(d=>d.error??d.environmentId),
+    ['desk','mini','peer_unreachable','peer_expired','peer_access_denied'])
+  assert.equal(all.loginRequired[0].environmentId,'mini')
+  assert.equal(remote.pairings,1)
+  const subset=await call('account_snapshot',{environmentIds:['old','down','unknown']})
+  assert.deepEqual(subset.devices.map(d=>d.error),['peer_expired','peer_unreachable','peer_not_linked'])
+  assert.equal(remote.pairings,1)
+  assert.deepEqual(await call('account_snapshot',{environmentIds:['mini','mini']}),{error:'invalid_environment_selection'})
+  setLinks({...link,access:'approval-required'})
+  assert.deepEqual(await query(),{error:'peer_access_denied'})
+  setLinks({...link,access:'read-only'})
+  assert.deepEqual(await query(),{error:'peer_access_denied'})
+  setLinks(link,link)
+  assert.deepEqual(await query(),{error:'link_discovery_failed'})
+  rmSync(join(dir,'links.json'))
+  const failed=await call('account_snapshot',{all:true})
+  assert.equal(failed.warning,'link_discovery_failed')
+  assert.equal(failed.devices.length,1)
+  assert.equal(failed.devices[0].accounts.length,2)
+  assert.equal(remote.exchanges,1)
+})
+
+test('T3 pairing checks permission, origin, environment and granted scope before reading providers',async t=>{
+  const {setLinks,link,remote,query}=await linkedFixture(t)
+  setLinks(link)
+  remote.reason='version'
+  assert.deepEqual(await query(),{error:'peer_version_unsupported'})
+  remote.reason='refused'
+  assert.deepEqual(await query(),{error:'peer_access_denied'})
+  delete remote.reason
+  remote.url='http://insecure.invalid'
+  assert.deepEqual(await query(),{error:'peer_origin_unavailable'})
+  delete remote.url
+  remote.id='another'
+  assert.deepEqual(await query(),{error:'target_mismatch'})
+  remote.id='mini'
+  remote.redirect=true
+  assert.deepEqual(await query(),{error:'peer_unreachable'})
+  assert.equal(remote.exchanges,0)
+  remote.redirect=false
+  remote.scope='orchestration:read access:write'
+  assert.deepEqual(await query(),{error:'peer_authorization_failed'})
+  assert.equal(remote.requests.length,0)
+  delete remote.scope
+  remote.configId='another'
+  assert.deepEqual(await query(),{error:'target_mismatch'})
+  delete remote.configId
+  remote.fail=true
+  assert.deepEqual(await query(),{error:'quota_refresh_failed'})
+})
+
+test('a slow peer returns only the accounts that refreshed during the current call',async t=>{
+  const {remote,link}=await linkedFixture(t)
+  remote.slow=true
+  const read=()=>readPeerLimits({url:link.urls[0],token:'private-client',timeoutMs:250})
+  const fresh=remoteAccountSnapshot(await read())
+  assert.equal(fresh.warning,'quota_refresh_incomplete')
+  assert.equal(fresh.accounts[0].windows.length,2)
+  remote.stale=true
+  const stale=await read()
+  assert.throws(()=>remoteAccountSnapshot(stale),/quota_refresh_failed/)
+})
+
+test('stale peer limits, duplicate instances and a missing local cache cannot invent quota',async t=>{
+  const {setLinks,link,remote,query,call,tools,dir}=await linkedFixture(t)
+  setLinks(link)
+  remote.stale=true
+  const stale=await query()
+  assert.deepEqual(stale.accounts[0].windows,[])
+  assert.equal(stale.accounts[0].checkedAt,null)
+  remote.stale=false
+  remote.providers.push(remote.providers[0])
+  assert.deepEqual(await query(),{error:'peer_unverified'})
+  remote.providers.pop()
+  rmSync(join(dir,'caches'),{recursive:true})
+  const context=await collectContext(tools,{},{delegate:true,environmentId:'mini'})
+  const preview=await call('auto_delegate',{task:'preview',context})
+  assert.equal(preview.target.providerInstanceId,'east')
+  setLinks({...link,access:'auto'})
+  assert.equal((await call('auto_delegate',{...task,context})).next,undefined)
+})
+
 test('automatic SSH peer collection checks environment and does not probe on inheritance',async t=>{
   const {tools,inventory,choose,config}=combinedFixture(t)
   const {localAccountSnapshot}=await import('./accounts.js')
@@ -1104,7 +1347,7 @@ test('stdio account_snapshot and auto_delegate round trip without account mappin
   assert.equal(snap.environmentId,'desk')
   assert.deepEqual((await call('account_snapshot',{driverKind:'other'})).accounts,[])
   assert(!JSON.stringify(snap).includes('@'))
-  assert.equal((await call('account_snapshot',{environmentId:'mini'})).error,'peer_not_configured')
+  assert.equal((await call('account_snapshot',{environmentId:'mini'})).error,'peer_access_denied')
   snap.environmentId='mini'
   for(const [i,a] of snap.accounts.entries()) {
     a.providerInstanceId=i?'west':'east'

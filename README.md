@@ -1,6 +1,6 @@
 # More T3 Code Tools
 
-在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.4.5 包含 9 条命令和 10 个 MCP 工具。
+在 T3 Code 中查看设备负载、查询账号额度、自动选机并委派任务，或预览当前会话树的清理范围。支持 Windows、macOS 和 Linux。当前版本 0.5.0 包含 9 条命令和 10 个 MCP 工具。
 
 ## 直接安装
 
@@ -12,7 +12,7 @@
 
 > Install More T3 Code Tools on this device following https://raw.githubusercontent.com/bbfss/more-t3code-tools/main/INSTALL.md and verify it in read-only mode using my T3 environment.
 
-需要 Node.js 22.13+、npm 和允许管理 MCP 的本机 T3 会话。安装由你的助手在本机完成。使用当前 T3 登录状态，单机可用，无需 Magpie、Token Monitor、SSH、额外 OAuth 或手写设备与账号映射。[安装说明](INSTALL.md) · [下载源码 ZIP](https://github.com/bbfss/more-t3code-tools/archive/refs/heads/main.zip) · [T3 的 MCP 与技能说明](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md)
+需要 Node.js 22.13+、npm 和允许管理 MCP 的本机 T3 会话。安装由你的助手在本机完成。使用当前 T3 登录状态，单机可用，无需 Magpie、Token Monitor、SSH、单独网页登录或手写设备与账号映射。[安装说明](INSTALL.md) · [下载源码 ZIP](https://github.com/bbfss/more-t3code-tools/archive/refs/heads/main.zip) · [T3 的 MCP 与技能说明](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md)
 
 安装后新开会话，输入 `$more-t3code-token` 查看账号，或输入 `$more-t3code-select-device 检查项目测试` 预览选机。委派需要当前 T3 助手支持子任务。缺少可核实额度的账号不参加自动选择，需要时明确要求沿用当前渠道。
 
@@ -31,7 +31,7 @@ node install.js --apply
 - 在 T3 中让助手用 `t3_mcp_servers_read` 核对现有服务，再将安装器输出的注册参数交给 `t3_mcp_server_update`。注册名为 `more-t3-code`，命令和服务路径由本机生成。切勿将当前会话 ID 写成固定值。
 - 升级先备份旧安装和本机配置，在独立目录验证新版。只替换确认来自本项目且没有本地定制的旧技能，保留第三方同名技能、项目权限与自定义设置。新会话验收通过后再停用旧目录。
 - 升级后原会话出现 `cleanup_dependency_unavailable` 时，先在原会话重连 More T3，再用只读预览确认绑定。新会话只能预览它自己的会话树。
-- 自定义 T3 数据目录使用 `T3CODE_HOME`，CLI 不在 PATH 时用 `T3CODE_CLI_PATH` 指定绝对路径。每台发起委派或提供本机账号快照、清理能力的设备分别安装。普通 T3 设备链接和权限继续由用户管理。
+- 自定义 T3 数据目录使用 `T3CODE_HOME`，CLI 不在 PATH 时用 `T3CODE_CLI_PATH` 指定绝对路径。在发起查询的设备安装即可。只提供额度的远端运行支持客户端配对的 T3 即可。需要从远端发起查询、执行清理或使用 SSH 模式时，再在该端安装。
 
 ## 使用入口
 
@@ -45,7 +45,7 @@ node install.js --apply
 | `$more-t3code-devices` | 查本机和 T3 已链接设备。标注来源、权限及本地固定映射。 |
 | `$more-t3code-device-load` | 查 CPU、内存、磁盘和压力，缺少进程时仍可展示整机指标。 |
 | `$more-t3code-list-processes` | 查看 RSS 前 5 项，可指定 1–30。无 SSH 时仅按明确请求准备一次只读原生采样，提交后消耗模型调用。 |
-| `$more-t3code-token` | 按本机渠道查看套餐、5 小时和每周剩余额度及重置时间。另列 Token Monitor 的历史用量。 |
+| `$more-t3code-token` | 查看本机和已链接设备的套餐、5 小时和每周剩余额度及重置时间。历史用量仅限本机。 |
 | `$more-t3code-select-device` | 同时预览设备和账号，不派发。例 `$more-t3code-select-device 只在工作站 B 检查单元测试`。设备名有歧义时需明确环境 ID。 |
 | `$more-t3code-delegate-task` | 例 `$more-t3code-delegate-task 在工作站 B 检查当前项目测试并返回证据`。可指定仅预览、固定渠道或沿用当前渠道。 |
 | `$more-t3code-auto-delegate-task` | 按订阅额度与机器负载自动分配，支持仅预览。 |
@@ -77,11 +77,28 @@ node install.js --apply
 }
 ```
 
+### 跨设备查询额度
+
+在发起查询的 T3 中把目标设备链接为全权限。下次查询自动发现新设备，解除链接后移出范围。只需单向链接，从另一台发起查询时以那台机器的链接列表为准。查询无需共享项目，委派仍要求项目、模型和权限匹配。
+
+| 调用 | 范围 |
+|---|---|
+| `account_snapshot({})` | 仅本机 |
+| `account_snapshot({environmentId})` | 指定的一台设备 |
+| `account_snapshot({all:true})` | 本机和每个已链接的 T3 环境 |
+| `account_snapshot({environmentIds})` | 指定的设备 ID 数组，只发现一次链接，按传入顺序返回 |
+
+上述调用均可传 `driverKind` 筛选。多机结果按 `devices` 分列。查看 `partial`、单机 `error` 和 `warning` 了解缺失范围。`peer_unreachable` 表示没有连通，`peer_expired` 表示链接到期，`peer_access_denied` 表示权限不足或目标拒绝，`peer_version_unsupported` 表示对端不支持客户端配对。状态未知不能推断为额度已满。`quota_refresh_incomplete` 表示部分渠道超时，只采用已经更新的额度。打开设备列表只检查状态，不申请客户端授权。
+
+**授权和隐私**  在 T3 0.1.18 上验证。每次原生查询均让本机 T3 用原链接向目标申请一次客户端配对，以核实远端仍允许访问。本机 CLI 的临时会话最长 1 分钟，仅在回环地址使用，配对需要 `access:write`，用后撤销。目标机只签发 `orchestration:read` 读取会话。More T3 在同一进程内为同一链接复用该会话，每次重查授权和额度，不保存凭据文件。T3 的授权客户端列表可能保留 “More T3 quota” 记录至到期，0.1.18 的默认会话期限为 30 天，未兑换的临时配对 3 分钟后失效。目标机可在共享与访问设置里撤销客户端和来源链接。
+
+T3 的精简配置快照仍包含渠道身份信息。发起查询的 More T3 在内存中用邮箱、工作区等生成去重标识。MCP 只返回匿名订阅、渠道、套餐、窗口和状态，不输出原始身份或服务器配置。只向信任的设备授予全权限。需要在目标机完成脱敏的用户可以配置下方的 SSH 模式，显式 SSH 配置优先。
+
 ### 身份与额度
 
-- 每端从 T3 本机缓存中识别已安装、已启用、已登录且就绪的渠道。按驱动、服务端、登录账号和订阅工作区生成匿名标识。Codex 必须能区分工作区。其他驱动缺少稳定身份时可使用 T3 已提供的凭据指纹。缺少可靠身份的渠道计入 `unidentifiedCount`，不参与自动分配。无需手填跨设备账号对照表。
+- 从本机 T3 缓存或已授权的远端 T3 快照识别已安装、已启用、已登录且就绪的渠道。按驱动、服务端、登录账号和订阅工作区生成匿名标识。Codex 必须能区分工作区。其他驱动缺少稳定身份时可使用 T3 已提供的凭据指纹。缺少可靠身份的渠道计入 `unidentifiedCount`，不参与自动分配。无需手填跨设备账号对照表。
 - 同一订阅在多台设备、多个别名下共用一份额度，仍可通过各个兼容渠道执行。不同工作区分别计算。已采集到的满额记录也适用于其他设备，即使提供记录的设备当前很忙。模型专属窗口只限制对应模型。
-- 自动选账号时，先让本机 T3 刷新用量限制，再读取各订阅的余额和重置时间，最后采样机器负载。每次委派、预览或单独查询都会重新获取额度。通过本机 T3 CLI 建立最长 1 分钟的只读会话，请求用量页的 `server.refreshProviders`（`limitsOnly: true`、`fresh: true`），结束时撤销。每次额度刷新最多等待 35 秒。仅连接本机回环地址，不重新登录、不兑换重置卡。
+- 自动选账号时，先在候选设备请求 T3 刷新用量限制，再读取各订阅的余额和重置时间，最后采样机器负载。每次委派、预览或单独查询都会调用用量页的 `server.refreshProviders`（`limitsOnly: true`、`fresh: true`）。远端按其时钟核验本轮读数，回传的采样时间折算到发起端时钟。重置时间保持不变。不登录模型账号，不兑换重置卡。
 - 只采用本轮更新且通过时效检查的读数。某个账号未更新、信息不完整或已满额时跳过它。若出现 `quota_refresh_failed`，请检查本机 T3 服务、CLI 路径和读取权限。没有可核实的候选时不提交任务。默认的 15 分钟上限仍适用于额度读数。
 - T3 明确报告渠道需要登录、登录过期或授权撤销时，`account_snapshot` 和 `auto_delegate` 在结果开头返回 `loginRecoveryPrompt` 和 `loginRequired`。即使选中了其他健康账号，也要主动报告已发现的失效渠道。仅查询或预览时只提醒。实际委派时按宿主授权规则完成原设备、渠道和工作区的官方恢复，再重新采集额度与身份。登录失败不等同于额度耗尽，也不会静默替换成未核实的账号。
 - 只有显式设置 `accounts.magpiePath` 的安装才会使用对应的 Magpie CLI 查询 Codex 额度。默认直接使用 T3。
@@ -89,7 +106,7 @@ node install.js --apply
 
 ### 跨设备采集与委派
 
-1. 每次重新调用采集器并原样传递 `context.localQuotaAt`。本机服务仅在本轮使用一次刚查到的额度，等待其他设备时最多保留 120 秒。已配置 SSH 的远端由采集器调用 `account_snapshot({environmentId, driverKind})`。跨设备只传匿名标识、环境与渠道 ID、套餐和额度信息。不要读取或传输原始登录凭证、邮箱、工作区 ID 或 Cookie。
+1. 每次重新调用采集器并原样传递 `context.localQuotaAt`。本机服务仅在本轮使用一次刚查到的额度，等待其他设备时最多保留 120 秒。采集器自动查询符合条件的已链接设备，批量查询只包含候选设备。全权限链接走 T3 原生客户端，已有 SSH 配置继续走 SSH。不要把登录凭证、邮箱、工作区 ID 或 Cookie 放入任务、上下文或回执。
 2. 预览只比较已核实的候选，`missingAccountSnapshots` 列出缺少快照的设备。都缺失时返回 `account_probe_required`。仅预览不会启动子任务。
 3. 正式委派遇到 `account_probe_required` 时，任务尚未提交。按[委派技能](skills/more-t3code-delegate-task/SKILL.md)核验目标后，可通过原生 `delegate_task` 在每个缺失端执行一次本机 `account_snapshot({driverKind})`。每次原生探测会使用一次模型调用。核验环境及回执，用 `collectContext(tools, overrides, {delegate:true, accountSnapshots})` 重新采集，保留原设备和账号限制。远端查询结果仅限本轮预览和一次派发，最多保留 120 秒。下一项任务重新查询。机器数据在 15 秒内有效。
 4. 预览返回设备、渠道 `target.providerInstanceId`、套餐 `account.plan`、剩余额度 `account.windows` 和选择依据。按预览执行时传 `expectedTarget: preview.target` 和 `expectedAccountFingerprint: preview.account.fingerprint`。重新采样后目标或登录身份变化会返回 `selection_changed`，不会提供提交参数。

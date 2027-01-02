@@ -130,7 +130,7 @@ export function dispatchT3CommandsOverWs(
   return requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs });
 }
 
-function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs = 0, onResult }) {
+function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs = 0, onResult, waitForUsage }) {
   return new Promise((resolvePromise, rejectPromise) => {
     const targetUrl = new URL("/ws", url);
     const isSecure = targetUrl.protocol === "https:" || targetUrl.protocol === "wss:";
@@ -209,6 +209,7 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
 
       let index = 0;
       const results = [];
+      let config;
 
       function sendNext() {
         if (settled || socket.destroyed) return;
@@ -242,14 +243,26 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
           for (const msg of [parsed].flat()) {
             if (msg.requestId !== String(index)) continue;
             if (msg._tag === "Chunk" && requests[index]?.tag === "subscribeServerConfig") {
-              const event = msg.values?.[0];
-              if (event?.type !== "snapshot" && event?.type !== "compactSnapshot") {
-                fail(new Error("Unexpected initial T3 config event"));
+              for (const event of msg.values ?? []) {
+                if (!config) {
+                  if (!["snapshot", "compactSnapshot"].includes(event?.type) || !event.config) {
+                    fail(new Error("Unexpected initial T3 config event"));
+                    return;
+                  }
+                  config = event.config;
+                  clearTimeout(timer);
+                  // Bound the whole stream. Unrelated events must not extend the wait.
+                  timer = setTimeout(() => succeed([...results, config]), publicationTimeoutMs);
+                } else if (event?.type === "providerStatuses") {
+                  // We requested full provider lists, never deltas.
+                  config = { ...config, providers: event.payload?.providers };
+                }
+              }
+              if (config && !waitForUsage?.(config.providers)) {
+                succeed([...results, config]);
                 return;
               }
-              // This is our last request. Close the stream after the initial snapshot.
-              succeed([...results, event.config]);
-              return;
+              continue;
             }
             if (msg._tag !== "Exit") continue;
             if (msg.exit?._tag !== "Success") {
@@ -302,6 +315,16 @@ function requestOverWs({ url, token, requests, timeoutMs, stopToDeleteSettleMs =
 }
 
 const refreshLimits = { tag: "server.refreshProviders", payload: { limitsOnly: true, fresh: true } };
+const publicationTimeoutMs = 8000;
+
+// T3 launches Antigravity usage reads in the background. The refresh reply can
+// precede publication to both the local provider cache and the config stream.
+function pendingUsage(providers, startedAt) {
+  return Array.isArray(providers) && providers.some(p =>
+    p?.driver === "antigravity" && p.enabled && p.installed && p.status === "ready" &&
+    p.auth?.status === "authenticated" && ["oauth-personal", "oauth-business"].includes(p.auth.type) &&
+    !p.usageLimits?.needsUsageAccess && !(Date.parse(p.usageLimits?.checkedAt) >= startedAt));
+}
 
 // Local CLI tokens never leave loopback. Only a client pairing needs access:write.
 async function localRequest({ cli, baseDir, url, timeoutMs }, request, pairing = false) {
@@ -338,8 +361,13 @@ async function localRequest({ cli, baseDir, url, timeoutMs }, request, pairing =
   }
 }
 
-export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000 }) {
-  return (await localRequest({ cli, baseDir, url, timeoutMs }, refreshLimits)).startedAt;
+export async function refreshT3Limits({ cli, baseDir, url, timeoutMs = 35000, readProviders }) {
+  const { startedAt } = await localRequest({ cli, baseDir, url, timeoutMs }, refreshLimits);
+  const deadline = Date.now() + publicationTimeoutMs;
+  while (readProviders && Date.now() < deadline && pendingUsage(readProviders(), startedAt)) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return startedAt;
 }
 
 export async function pairQuotaClient({ cli, baseDir, url, environmentId, timeoutMs = 15000 }) {
@@ -347,8 +375,7 @@ export async function pairQuotaClient({ cli, baseDir, url, environmentId, timeou
   return (await localRequest({ cli, baseDir, url, timeoutMs }, request, true)).result;
 }
 
-// Limits-only refresh acknowledges completion. Request the compact initial
-// snapshot so workspace catalogs and repeated model descriptors stay on the peer.
+// Request compact snapshots so catalogs and repeated model descriptors stay on the peer.
 export async function readPeerLimits({ url, token, timeoutMs = 25000 }) {
   let startedAt = Date.now(), clockOffset = 0, refreshing = false;
   const getConfig = { tag: "subscribeServerConfig", payload: {
@@ -360,6 +387,7 @@ export async function readPeerLimits({ url, token, timeoutMs = 25000 }) {
     try {
       [, , config] = await requestOverWs({ url, token, timeoutMs,
         requests: [{ tag: "server.probe", payload: {} }, refreshLimits, getConfig],
+        waitForUsage: providers => pendingUsage(providers, startedAt),
         onResult(tag, value) {
           refreshing = tag === "server.probe";
           if (refreshing && Number.isFinite(Date.parse(value?.serverTime))) {

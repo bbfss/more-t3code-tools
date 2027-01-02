@@ -25,7 +25,8 @@ export async function refreshQuotas(policy,driverKind) {
     ![...instances().records.values()].some(c=>c.driver!=='codex'&&ready(c)))) return
   if(!refreshing) {
     try {
-      refreshing=refreshT3Limits(localT3()).finally(()=>{refreshing=undefined})
+      refreshing=refreshT3Limits({...localT3(),readProviders:()=>[...instances().records.values()]})
+        .finally(()=>{refreshing=undefined})
     } catch {throw Error('quota_refresh_failed')}
   }
   return refreshing

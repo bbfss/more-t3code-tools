@@ -461,13 +461,17 @@ function mockRpc(server,authorization,handle) {
       onClose:()=>socket.end(),onPing:()=>{},onError:assert.fail,
       onTextMessage(raw) {
         const {id,tag,payload}=JSON.parse(raw)
-        const exit=handle(tag,payload)
+        const send=event=>{
+          if(socket.destroyed) return
+          const frame=Buffer.from(JSON.stringify(event))
+          const header=frame.length<126?[129,frame.length]:[129,126,frame.length>>8,frame.length&255]
+          socket.write(Buffer.concat([Buffer.from(header),frame]))
+        }
+        const chunk=(...values)=>send({_tag:'Chunk',requestId:id,values})
+        const exit=handle(tag,payload,chunk)
         if(!exit) return
-        const frame=Buffer.from(JSON.stringify(tag==='subscribeServerConfig'?
-          {_tag:'Chunk',requestId:id,values:[{type:'compactSnapshot',config:exit.value}]}:
-          {_tag:'Exit',requestId:id,exit}))
-        const header=frame.length<126?[129,frame.length]:[129,126,frame.length>>8,frame.length&255]
-        socket.write(Buffer.concat([Buffer.from(header),frame]))
+        if(tag==='subscribeServerConfig') chunk({type:'compactSnapshot',config:exit.value})
+        else send({_tag:'Exit',requestId:id,exit})
       }
     }))
   })
@@ -497,6 +501,7 @@ async function quotaServer(t,dir,links=[]) {
     assert.deepEqual(payload,{limitsOnly:true,fresh:true})
     state.requests++
     if(state.stall) return
+    state.onRefresh?.()
     if(!state.fail) for(const name of readdirSync(join(dir,'caches'))) {
       if(state.skip.includes(name)) continue
       const path=join(dir,'caches',name),c=JSON.parse(readFileSync(path))
@@ -1079,7 +1084,7 @@ async function linkedFixture(t) {
     res.end(JSON.stringify({token_type:'Bearer',access_token:'private-client',expires_in:600,
       scope:remote.scope??'orchestration:read'}))
   })
-  mockRpc(server,'Bearer private-client',(tag,payload)=>{
+  mockRpc(server,'Bearer private-client',(tag,payload,chunk)=>{
     remote.requests.push(tag)
     if(tag==='server.probe') return {_tag:'Success',value:{serverTime:date(remote.skew??0)}}
     if(tag==='server.refreshProviders') {
@@ -1091,6 +1096,7 @@ async function linkedFixture(t) {
     }
     assert.equal(tag,'subscribeServerConfig')
     assert(payload.workspaceSnapshotsOnDemand&&payload.providerCatalogsOnDemand&&payload.modelCapabilityProfiles)
+    remote.onSnapshot?.(chunk)
     return {_tag:'Success',value:{environment:{environmentId:remote.configId??remote.id},
       providers:remote.providers,settings:{sensitive:'private-config'}}}
   })
@@ -1246,6 +1252,46 @@ test('T3 pairing checks permission, origin, environment and granted scope before
   delete remote.configId
   remote.fail=true
   assert.deepEqual(await query(),{error:'quota_refresh_failed'})
+})
+
+test('late Antigravity limits reach local and peer snapshots without a second refresh',async t=>{
+  const {setLinks,link,remote,local,call,save,date,window}=await linkedFixture(t)
+  setLinks(link)
+  const agent={driver:'antigravity',auth:{type:'oauth-personal',status:'authenticated',email:'person@example.invalid'}}
+  const old={checkedAt:date(-10000),windows:[window(300,99)]}
+  const current=()=>({checkedAt:date(0),windows:[window(300,12)]})
+  save('agy',[],{...agent,usageLimits:old})
+  local.skip=['agy.json']
+  local.onRefresh=()=>{
+    const timer=setTimeout(()=>save('agy',[],{...agent,usageLimits:current()}),350)
+    t.after(()=>clearTimeout(timer))
+  }
+  const agy={...remote.providers[0],...agent,instanceId:'remote-agy',usageLimits:old}
+  remote.providers.push(agy)
+  remote.onSnapshot=chunk=>setTimeout(()=>{
+    agy.usageLimits=current()
+    chunk({type:'settingsUpdated'},{type:'providerStatuses',payload:{providers:remote.providers}})
+  },100)
+  const result=await call('account_snapshot',{all:true,driverKind:'antigravity'})
+  assert.equal(result.partial,false)
+  assert.deepEqual(result.devices.map(d=>d.accounts[0]?.windows[0]?.usedPercent),[12,12])
+  assert.equal(local.requests,1)
+  assert.deepEqual(remote.requests,['server.probe','server.refreshProviders','subscribeServerConfig'])
+})
+
+test('an unpublished background reading stays unknown while fresh providers remain available',async t=>{
+  const {link,setLinks,remote,query}=await linkedFixture(t)
+  setLinks(link)
+  remote.providers.push({...remote.providers[0],driver:'antigravity',instanceId:'delayed',
+    auth:{type:'oauth-personal',status:'authenticated',email:'delayed@example.invalid'},
+    usageLimits:structuredClone(remote.providers[0].usageLimits)})
+  const result=await query()
+  assert.equal(result.accounts.find(a=>a.driver==='codex').windows.length,2)
+  const delayed=result.accounts.find(a=>a.driver==='antigravity')
+  assert.equal(delayed.checkedAt,null)
+  assert.deepEqual(delayed.windows,[])
+  assert.equal(delayed.full,false)
+  assert.deepEqual(remote.requests,['server.probe','server.refreshProviders','subscribeServerConfig'])
 })
 
 test('a slow peer returns only the accounts that refreshed during the current call',async t=>{
